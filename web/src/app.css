@@ -1,0 +1,56 @@
+:root {
+  --bg: #111318;
+  --panel: #191c22;
+  --panel-2: #21252d;
+  --line: #2d323c;
+  --fg: #e7e9ee;
+  --muted: #959cab;
+  --you: #eaa53e;
+  --claude: #5ccac1;
+  --ok: #8fcf7a;
+  --warn: #e9806a;
+  --body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, Consolas, monospace;
+  color-scheme: dark;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #eceef2;
+    --panel: #ffffff;
+    --panel-2: #f4f5f8;
+    --line: #d4d8e0;
+    --fg: #161920;
+    --muted: #596070;
+    --you: #b06a05;
+    --claude: #0f7f77;
+    --ok: #3d7f2b;
+    --warn: #b8452c;
+    color-scheme: light;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 15px/1.6 var(--body);
+}
+
+[hidden] {
+  display: none !important;
+}
+
+:focus-visible {
+  outline: 2px solid var(--you);
+  outline-offset: 2px;
+}

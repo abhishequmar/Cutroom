@@ -1,0 +1,18 @@
+# Runtime state (session token, port)
+.runtime/
+
+# Python
+server/.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Web
+web/node_modules/
+web/dist/
+
+# User projects: timelines, proxies, analysis caches
+projects/*
+!projects/.gitkeep
+
+*.log

@@ -1,0 +1,988 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>[hidden]{display:none!important} body{margin:0} img{max-width:100%}</style>
+<title>Cutroom Video Editor</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+/* Layout: an editor-window mockup up top, then a single reading column of spec sections. Dark-first, like the edit suite it describes. */
+:root{
+  --bg:#111318; --panel:#191c22; --panel-2:#21252d; --line:#2d323c; --fg:#e7e9ee; --muted:#959cab;
+  --stage:#05060a; --you:#eaa53e; --you-soft:rgba(234,165,62,.16); --claude:#5ccac1; --claude-soft:rgba(92,202,193,.15);
+  --warn:#e9806a; --warn-soft:rgba(233,128,106,.14); --ok:#8fcf7a; --ok-soft:rgba(143,207,122,.13);
+  --playhead:#f0f2f6; --code:#0c0e12; --audio:#7d9bbd;
+  --m1:#a395f5; --m2:#ee8fbb; --m3:#7ec8f2; --m4:#b9d66c;
+  --display:"Archivo","Helvetica Neue",Arial,sans-serif;
+  --body:"IBM Plex Sans","Segoe UI",system-ui,sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,Consolas,monospace;
+  color-scheme:dark;
+}
+@media (prefers-color-scheme: light){ :root:not([data-theme="dark"]){
+  --bg:#eceef2; --panel:#ffffff; --panel-2:#f4f5f8; --line:#d4d8e0; --fg:#161920; --muted:#596070;
+  --stage:#0b0c10; --you:#b06a05; --you-soft:rgba(176,106,5,.12); --claude:#0f7f77; --claude-soft:rgba(15,127,119,.11);
+  --warn:#b8452c; --warn-soft:rgba(184,69,44,.1); --ok:#3d7f2b; --ok-soft:rgba(61,127,43,.1);
+  --playhead:#161920; --code:#f4f5f8; --audio:#476a8f;
+  --m1:#5a47c8; --m2:#b23e76; --m3:#1d73ad; --m4:#557510; color-scheme:light;
+}}
+:root[data-theme="light"]{
+  --bg:#eceef2; --panel:#ffffff; --panel-2:#f4f5f8; --line:#d4d8e0; --fg:#161920; --muted:#596070;
+  --stage:#0b0c10; --you:#b06a05; --you-soft:rgba(176,106,5,.12); --claude:#0f7f77; --claude-soft:rgba(15,127,119,.11);
+  --warn:#b8452c; --warn-soft:rgba(184,69,44,.1); --ok:#3d7f2b; --ok-soft:rgba(61,127,43,.1);
+  --playhead:#161920; --code:#f4f5f8; --audio:#476a8f;
+  --m1:#5a47c8; --m2:#b23e76; --m3:#1d73ad; --m4:#557510; color-scheme:light;
+}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--fg);font:15px/1.6 var(--body);
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:28px 80px}
+.wrap{max-width:1280px;margin:0 auto}
+h1,h2,h3{font-family:var(--display);text-wrap:balance;margin:0;line-height:1.15}
+h1{font-size:clamp(2.4rem,6vw,3.6rem);font-stretch:118%;font-weight:760;letter-spacing:-.01em}
+h2{font-size:1.65rem;font-stretch:112%;font-weight:700}
+h3{font-size:1.05rem;font-weight:650}
+p{margin:0}
+a{color:inherit}
+button{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--you);outline-offset:2px}
+.eyebrow{font:500 .72rem/1 var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+
+/* header */
+.top{display:grid;gap:14px;margin-bottom:28px}
+.lede{max-width:64ch;font-size:1.08rem;color:var(--muted)}
+.lede b{color:var(--fg);font-weight:600}
+.toc{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.toc a{font-size:.82rem;text-decoration:none;padding:4px 10px;border:1px solid var(--line);border-radius:999px;color:var(--muted)}
+.toc a:hover{color:var(--fg);border-color:var(--muted)}
+
+/* ===== App mockup ===== */
+.mockintro{display:grid;gap:6px;margin-bottom:14px}
+.mockintro p{max-width:74ch;color:var(--muted)}
+.app{background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:hidden;box-shadow:0 18px 50px -24px rgba(0,0,0,.55)}
+.appbar{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;padding:10px 14px;border-bottom:1px solid var(--line);background:var(--panel-2)}
+.brand{font:700 .95rem/1 var(--display);font-stretch:115%;display:flex;align-items:center;gap:8px}
+.brand .dot{width:10px;height:10px;border-radius:50%;background:var(--you)}
+.proj{font:.8rem var(--mono);color:var(--muted)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;flex:1;min-width:0}
+.chip{font:500 .7rem/1 var(--mono);letter-spacing:.03em;padding:5px 8px;border-radius:4px;border:1px solid var(--line);color:var(--muted);white-space:nowrap}
+.chip.render{color:var(--claude);border-color:var(--claude);background:var(--claude-soft)}
+.actions{display:flex;gap:8px}
+.btn{border:1px solid var(--line);background:var(--panel);border-radius:6px;padding:6px 12px;font-size:.82rem;font-weight:500;cursor:pointer}
+.btn:hover:not(:disabled){border-color:var(--muted)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn.primary{background:var(--you);border-color:var(--you);color:#16110a}
+.btn.claude{background:var(--claude-soft);border-color:var(--claude);color:var(--claude)}
+.btn.sm{padding:5px 10px;font-size:.78rem}
+
+.grid{display:grid;grid-template-columns:240px minmax(0,1fr) 296px;grid-template-areas:"bin view side" "tl tl tl"}
+.bin{grid-area:bin;border-right:1px solid var(--line);min-width:0;display:flex;flex-direction:column;max-height:560px}
+.viewer{grid-area:view;min-width:0;padding:12px;display:flex;flex-direction:column;gap:10px}
+.side{grid-area:side;border-left:1px solid var(--line);min-width:0;display:flex;flex-direction:column;max-height:560px}
+.tl{grid-area:tl;border-top:1px solid var(--line);min-width:0;padding:10px 12px 12px;background:var(--panel-2)}
+.phead{display:flex;justify-content:space-between;align-items:center;gap:8px;font:600 .72rem/1 var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--muted);padding:12px 12px 8px}
+.phead.inline{padding:0;justify-content:flex-start}
+.count{font-weight:400;letter-spacing:.02em;text-transform:none}
+
+/* bin */
+.bintabs{padding:0 12px 8px}
+#binList{list-style:none;margin:0;padding:0 8px 10px;overflow:auto;display:grid;gap:4px;align-content:start}
+.binitem{display:grid;grid-template-columns:64px minmax(0,1fr);gap:9px;width:100%;text-align:left;background:none;border:1px solid transparent;border-radius:6px;padding:6px;cursor:pointer}
+.binitem:hover{background:var(--panel-2)}
+.binitem.sel{border-color:var(--line);background:var(--panel-2)}
+.thumb{display:block;width:64px;aspect-ratio:16/9;border-radius:3px}
+.sthumb{position:relative;overflow:hidden;color:var(--m1);background:color-mix(in srgb,var(--m1) 16%,transparent)}
+.bmeta{display:grid;gap:1px;min-width:0}
+.bname{font-size:.82rem;font-weight:500;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bfile{font:.68rem/1.4 var(--mono);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bstat{font:.66rem/1.4 var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bstat.used{color:var(--muted)}
+.bstat.unused{color:var(--you)}
+
+/* viewer */
+.vbar{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.seg button{background:none;border:0;padding:5px 11px;font:500 .76rem var(--mono);cursor:pointer;color:var(--muted)}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button.on{background:var(--panel-2);color:var(--fg)}
+.seg-label{font:.68rem var(--mono);color:var(--muted);align-self:center;margin-right:6px}
+.stage{position:relative;aspect-ratio:16/9;max-width:100%;background:var(--stage);border-radius:4px;overflow:hidden;user-select:none;touch-action:none}
+.stage .art{position:absolute;inset:0}
+.cropbox{position:absolute;border:1.5px solid var(--you);box-shadow:0 0 0 9999px rgba(3,4,8,.62);cursor:move}
+.cropbox .g{position:absolute;background:rgba(255,255,255,.22);pointer-events:none}
+.cropbox .g.v1{left:33.33%;top:0;bottom:0;width:1px}.cropbox .g.v2{left:66.66%;top:0;bottom:0;width:1px}
+.cropbox .g.h1{top:33.33%;left:0;right:0;height:1px}.cropbox .g.h2{top:66.66%;left:0;right:0;height:1px}
+.hdl{position:absolute;width:14px;height:14px;background:var(--you);border:2px solid var(--stage);border-radius:2px}
+.hdl[data-h="nw"]{left:-8px;top:-8px;cursor:nwse-resize}.hdl[data-h="ne"]{right:-8px;top:-8px;cursor:nesw-resize}
+.hdl[data-h="sw"]{left:-8px;bottom:-8px;cursor:nesw-resize}.hdl[data-h="se"]{right:-8px;bottom:-8px;cursor:nwse-resize}
+.stage.locked .cropbox{cursor:not-allowed;opacity:.55}
+.outbox{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);overflow:hidden}
+.outbox .art{position:absolute;inset:auto}
+.badge{position:absolute;left:8px;top:8px;font:500 .64rem/1 var(--mono);letter-spacing:.08em;padding:4px 6px;border-radius:3px;background:rgba(3,4,8,.7);color:#e7e9ee;pointer-events:none}
+.badge.r{left:auto;right:8px}
+.transport{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.playbtn{width:34px;height:30px;padding:0;display:grid;place-items:center}
+.playbtn svg{width:12px;height:12px;fill:currentColor}
+.tc{font:500 .9rem var(--mono);font-variant-numeric:tabular-nums}
+.tc.dim{color:var(--muted);font-weight:400}
+.nowinfo{margin-left:auto;display:grid;justify-items:end;min-width:0;max-width:60%}
+.now{font-size:.82rem;color:var(--muted);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nowmusic{font:.7rem var(--mono);color:var(--muted);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* inspector + feed */
+.inspector{padding-bottom:12px;border-bottom:1px solid var(--line)}
+.inspector .ib{padding:0 12px;display:grid;gap:8px}
+.ititle{font:650 1rem/1.25 var(--display)}
+.ifile{font:.72rem var(--mono);color:var(--muted);margin-top:-4px}
+.kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;margin:0;font-size:.78rem}
+.kv dt{color:var(--muted)}
+.kv dd{margin:0;font-family:var(--mono);font-size:.74rem;font-variant-numeric:tabular-nums;text-align:right}
+.quality{font-size:.76rem;line-height:1.45;padding:7px 9px;border-radius:5px}
+.quality.ok{background:var(--ok-soft);color:var(--ok)}
+.quality.warn{background:var(--warn-soft);color:var(--warn)}
+.ibtns{display:flex;gap:6px;flex-wrap:wrap}
+.who{font:600 .62rem/1 var(--mono);letter-spacing:.06em;text-transform:uppercase;padding:4px 6px;border-radius:3px;white-space:nowrap}
+.who.you{background:var(--you-soft);color:var(--you)}
+.who.claude{background:var(--claude-soft);color:var(--claude)}
+.who.app,.who.none{background:var(--panel-2);color:var(--muted);border:1px solid var(--line)}
+.who.trk{background:color-mix(in srgb,var(--tc) 18%,transparent);color:var(--tc)}
+.feed{display:flex;flex-direction:column;min-height:0;flex:1}
+#feedList{list-style:none;margin:0;padding:0 12px 12px;overflow:auto;display:grid;gap:10px;align-content:start}
+#feedList li{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 8px;font-size:.79rem;line-height:1.45}
+#feedList .ft{grid-column:2;font:.66rem var(--mono);color:var(--muted)}
+#feedList .who{align-self:start;margin-top:2px}
+
+/* timeline */
+.tlbar{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:8px}
+.tlbar .spacer{flex:1}
+.lockmsg{font-size:.78rem;color:var(--claude);display:flex;align-items:center;gap:6px}
+.lockmsg::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--claude);animation:pulse 1s infinite alternate}
+@keyframes pulse{from{opacity:.3}to{opacity:1}}
+.tlgrid{display:grid;grid-template-columns:156px minmax(0,1fr);border:1px solid var(--line);border-radius:6px;background:var(--panel);overflow:hidden}
+.heads{border-right:1px solid var(--line);background:var(--panel-2);min-width:0}
+.hrow{border-bottom:1px solid var(--line);padding:5px 8px;display:flex;flex-direction:column;justify-content:center;gap:4px;font-size:.74rem;min-width:0}
+.h-ruler{height:22px;padding:0}.h-v{height:78px}.h-a{height:44px}.h-m{height:52px;cursor:pointer}
+.h-m.tsel{background:color-mix(in srgb,var(--tc) 12%,var(--panel-2))}
+.tname{display:flex;align-items:center;gap:6px;font-weight:500;white-space:nowrap;min-width:0}
+.tname b{font:600 .66rem var(--mono);color:var(--muted)}
+.sw{width:8px;height:8px;border-radius:2px;background:var(--tc);flex:none}
+.tx{margin-left:auto;background:none;border:0;color:var(--muted);cursor:pointer;font-size:.95rem;line-height:1;padding:0 2px}
+.tx:hover{color:var(--fg)}
+.tctl{display:flex;align-items:center;gap:4px;min-width:0}
+.tbtn{font:600 .6rem/1 var(--mono);padding:3px 5px;border-radius:3px;border:1px solid var(--line);background:var(--panel);color:var(--muted);cursor:pointer;flex:none}
+.tbtn.on{background:var(--you-soft);border-color:var(--you);color:var(--you)}
+.tctl input[type=range]{flex:1;width:100%;min-width:24px;height:14px;margin:0;accent-color:var(--tc,var(--audio))}
+.tlscroll{overflow-x:auto;overflow-y:hidden;min-width:0}
+.tlinner{position:relative;min-width:100%}
+.ruler{position:relative;height:22px;border-bottom:1px solid var(--line);cursor:pointer}
+.tick{position:absolute;top:0;height:100%;border-left:1px solid var(--line);padding-left:4px;font:.62rem/22px var(--mono);color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.lane{position:relative;display:flex;height:78px;padding-block:6px;border-bottom:1px solid var(--line)}
+.card{flex:none;height:100%;padding:0 1px;touch-action:none;cursor:grab;position:relative}
+.card .cin{height:100%;border-radius:5px;position:relative;overflow:hidden;border:1px solid rgba(0,0,0,.35)}
+.card .cin::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,transparent 35%,rgba(0,0,0,.72))}
+.card .cl{position:absolute;left:7px;right:7px;bottom:17px;z-index:1;font-size:.72rem;font-weight:600;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card .cd{position:absolute;left:7px;bottom:4px;z-index:1;font:.62rem var(--mono);color:rgba(255,255,255,.8)}
+.card .tags{position:absolute;right:5px;top:5px;z-index:1;display:flex;gap:3px}
+.card .tag{font:600 .56rem/1 var(--mono);letter-spacing:.05em;text-transform:uppercase;padding:3px 4px;border-radius:2px;background:rgba(5,6,10,.75);color:#e7e9ee}
+.card .tag.you{background:var(--you);color:#16110a}
+.card.sel .cin{outline:2px solid var(--playhead);outline-offset:-2px}
+.card.dragging{z-index:5;cursor:grabbing;opacity:.9}
+.card.dragging .cin{box-shadow:0 10px 24px rgba(0,0,0,.5)}
+.card.flash .cin,.mitem.flash{animation:flash 1.8s ease-out}
+@keyframes flash{0%,40%{box-shadow:0 0 0 3px var(--claude) inset, 0 0 0 2px var(--claude)}100%{box-shadow:0 0 0 0 transparent}}
+.tl.locked .card,.tl.locked .mitem{cursor:not-allowed}
+.alane{position:relative;display:flex;height:44px;padding-block:5px;border-bottom:1px solid var(--line)}
+.ablk{flex:none;height:100%;padding:0 1px}
+.ablk > div{height:100%;border-radius:4px;position:relative;overflow:hidden;color:var(--audio);background:color-mix(in srgb,var(--audio) 16%,transparent)}
+.wv{position:absolute;left:0;top:50%;width:100%;height:100%;transform:translateY(-50%);fill:currentColor;pointer-events:none}
+.alane.muted,.mlane.muted{opacity:.38}
+.mlane{position:relative;height:52px;border-bottom:1px solid var(--line)}
+.mlane:last-child{border-bottom:0}
+.mlane.tsel{background:color-mix(in srgb,var(--tc) 6%,transparent)}
+.mlane.drop{background:color-mix(in srgb,var(--tc) 18%,transparent)}
+.mitem{position:absolute;top:5px;bottom:5px;border-radius:4px;overflow:hidden;cursor:grab;touch-action:none;color:var(--tc);
+  background:color-mix(in srgb,var(--tc) 18%,var(--panel));border:1px solid color-mix(in srgb,var(--tc) 55%,transparent)}
+.mitem .wv{height:64%;top:58%;opacity:.7}
+.mitem .beats{position:absolute;inset:0;pointer-events:none;background-image:linear-gradient(90deg,color-mix(in srgb,var(--tc) 45%,transparent) 1px,transparent 1px)}
+.mname{position:absolute;left:6px;top:2px;right:26px;z-index:1;font-size:.7rem;font-weight:600;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mmeta{position:absolute;left:6px;bottom:1px;z-index:1;font:.58rem var(--mono);color:var(--muted);white-space:nowrap}
+.mx{position:absolute;right:3px;top:3px;z-index:2;width:18px;height:18px;padding:0;border-radius:3px;border:0;background:var(--panel);color:var(--fg);cursor:pointer;font-size:.8rem;line-height:1;opacity:0}
+.mitem:hover .mx,.mitem:focus-within .mx,.mitem.sel .mx{opacity:1}
+.mitem.sel{outline:2px solid var(--playhead);outline-offset:-2px}
+.mitem.dragging{z-index:8;cursor:grabbing;opacity:.92;box-shadow:0 8px 20px rgba(0,0,0,.45)}
+.duck{position:absolute;top:0;bottom:0;pointer-events:none;border-inline:1px dashed var(--tc);
+  background:repeating-linear-gradient(135deg,color-mix(in srgb,var(--stage) 30%,transparent) 0 4px,transparent 4px 8px)}
+.duck em{position:absolute;right:3px;bottom:1px;font:normal .56rem var(--mono);color:var(--fg)}
+.past{position:absolute;top:0;bottom:0;pointer-events:none;background:repeating-linear-gradient(45deg,color-mix(in srgb,var(--warn) 32%,transparent) 0 3px,transparent 3px 7px)}
+.mempty{position:absolute;left:10px;top:50%;transform:translateY(-50%);font-size:.74rem;color:var(--muted);white-space:nowrap}
+.endline{position:absolute;top:0;bottom:0;border-left:1px dashed var(--muted);pointer-events:none;z-index:3}
+.endline span{position:absolute;top:4px;left:3px;font:600 .58rem var(--mono);letter-spacing:.06em;color:var(--muted);background:var(--panel);padding:1px 3px}
+.marker{position:absolute;top:22px;height:78px;width:3px;margin-left:-1px;background:var(--you);border-radius:2px;pointer-events:none;z-index:6}
+.playhead{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;background:var(--playhead);pointer-events:none;z-index:4}
+.playhead::before{content:"";position:absolute;top:0;left:-5px;border:6px solid transparent;border-top-color:var(--playhead)}
+.hint{font-size:.74rem;color:var(--muted);margin-top:8px;max-width:100ch}
+
+@media (max-width:980px){
+  .grid{grid-template-columns:minmax(0,1fr);grid-template-areas:"view" "tl" "side" "bin"}
+  .bin,.side{border:0;border-top:1px solid var(--line);max-height:none}
+  #binList{grid-template-columns:repeat(auto-fill,minmax(210px,1fr))}
+  #feedList{max-height:280px}
+}
+@media (max-width:560px){ .tlgrid{grid-template-columns:116px minmax(0,1fr)} .hrow{padding:4px 6px} .nowinfo{max-width:100%;margin-left:0;justify-items:start;flex-basis:100%} }
+
+/* ===== Spec sections ===== */
+.sec{margin-top:76px;display:grid;gap:18px}
+.sec > p,.sec .prose{max-width:70ch;color:var(--muted)}
+.sec .prose b{color:var(--fg);font-weight:600}
+.steps{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;counter-reset:s}
+.steps li{counter-increment:s;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:16px;display:grid;gap:8px;align-content:start}
+.steps .sh{display:flex;align-items:center;gap:10px;justify-content:space-between}
+.steps .sh h3::before{content:counter(s) ". ";color:var(--muted);font-weight:500}
+.steps p{font-size:.88rem;color:var(--muted)}
+.load{font:.68rem var(--mono);color:var(--muted)}
+.load b{color:var(--fg);font-weight:500}
+@media (max-width:900px){.steps{grid-template-columns:minmax(0,1fr)}}
+.diagram{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:16px;overflow-x:auto}
+pre.code{margin:0;background:var(--code);border:1px solid var(--line);border-radius:8px;padding:16px;overflow-x:auto;font:.8rem/1.6 var(--mono)}
+.code .k{color:var(--claude)} .code .s{color:var(--you)} .code .c{color:var(--muted)}
+.twocol{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px;align-items:start}
+.twocol > *{min-width:0}
+@media (max-width:900px){.twocol{grid-template-columns:minmax(0,1fr)}}
+.notes{margin:0;padding:0;list-style:none;display:grid;gap:12px;font-size:.9rem}
+.notes li{padding-left:14px;border-left:2px solid var(--line)}
+.notes b{font-weight:600}
+.tablewrap{overflow-x:auto;border:1px solid var(--line);border-radius:8px;background:var(--panel)}
+table{border-collapse:collapse;width:100%;font-size:.86rem;min-width:620px}
+th,td{text-align:left;padding:10px 14px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font:600 .7rem var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);background:var(--panel-2)}
+tr:last-child td{border-bottom:0}
+tr.grp td{font:600 .68rem var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);background:var(--panel-2);padding-block:7px}
+td code,.prose code,.notes code{font:.8rem var(--mono);background:var(--panel-2);padding:1px 5px;border-radius:3px;border:1px solid var(--line)}
+.perf{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+@media (max-width:760px){.perf{grid-template-columns:minmax(0,1fr)}}
+.perf section{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:16px;display:grid;gap:10px;align-content:start}
+.perf ul{margin:0;padding-left:18px;display:grid;gap:6px;font-size:.88rem;color:var(--muted)}
+.perf ul b{color:var(--fg);font-weight:600}
+.phases{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+@media (max-width:900px){.phases{grid-template-columns:minmax(0,1fr)}}
+.phase{border-top:3px solid var(--line);padding-top:12px;display:grid;gap:8px;align-content:start}
+.phase.now{border-top-color:var(--you)}
+.phase ul{margin:0;padding-left:18px;font-size:.88rem;color:var(--muted);display:grid;gap:4px}
+.qs{margin:0;padding-left:20px;display:grid;gap:12px;max-width:72ch}
+.qs li{padding-left:4px}
+.qs span{display:block;color:var(--muted);font-size:.88rem}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+</style>
+
+<div class="wrap">
+  <header class="top">
+    <div class="eyebrow">Product blueprint · working name</div>
+    <h1>Cutroom</h1>
+    <p class="lede">A video editor that <b>Claude Code drives</b>. Claude makes the cuts from your instructions, and you watch every edit land on a live dashboard. You can <b>reorder clips, adjust the frame and lay music on up to four soundtracks</b>. It is built to run on an <b>8 GB laptop with integrated graphics</b>, so the preview only ever plays light 540p copies of your 4K and 8K footage.</p>
+    <nav class="toc" aria-label="Sections">
+      <a href="#dashboard">Dashboard</a><a href="#workflow">Workflow</a><a href="#architecture">Architecture</a><a href="#timeline-file">Timeline file</a><a href="#music">Music and soundtracks</a><a href="#claude-tools">Claude's commands</a><a href="#sharing">Shared editing</a><a href="#performance">Laptop performance</a><a href="#stack">Tech stack</a><a href="#roadmap">Roadmap</a><a href="#questions">Open questions</a>
+    </nav>
+  </header>
+
+  <section id="dashboard">
+    <div class="mockintro">
+      <h2>The dashboard</h2>
+      <p>An interactive mockup with sample clips and songs. Drag clips to reorder them, drag or resize the orange box to reframe a shot, and drag music sideways or onto another soundtrack. Add songs from the Music tab, add up to four soundtracks, and run a sample Claude pass to see its edits land.</p>
+    </div>
+
+    <div class="app" id="app">
+      <div class="appbar">
+        <div class="brand"><span class="dot" aria-hidden="true"></span>Cutroom</div>
+        <div class="proj">harbour-trip</div>
+        <div class="chips">
+          <span class="chip">Preview · 960×540 proxies</span>
+          <span class="chip">Sources · 4K + 8K</span>
+          <span class="chip" id="exportChip">Export · 3840×2160</span>
+          <span class="chip render" id="renderChip" hidden>Render queued · runs when idle</span>
+        </div>
+        <div class="actions">
+          <button class="btn" id="undoBtn" type="button">Undo</button>
+          <button class="btn primary" id="renderBtn" type="button">Queue final render</button>
+        </div>
+      </div>
+
+      <div class="grid">
+        <aside class="bin" aria-label="Media bin">
+          <div class="phead"><span>Media bin</span><span class="count" id="binCount"></span></div>
+          <div class="bintabs"><div class="seg" role="group" aria-label="Media type" id="binTabs"><button type="button" data-tab="video" class="on">Video</button><button type="button" data-tab="music">Music</button></div></div>
+          <ul id="binList"></ul>
+        </aside>
+
+        <section class="viewer" aria-label="Preview">
+          <div class="vbar">
+            <div class="seg" role="group" aria-label="Viewer mode" id="viewSeg">
+              <button type="button" data-view="frame" class="on">Frame</button>
+              <button type="button" data-view="output">Output</button>
+            </div>
+            <div style="display:flex;align-items:center">
+              <span class="seg-label">Format</span>
+              <div class="seg" role="group" aria-label="Sequence format" id="fmtSeg">
+                <button type="button" data-f="16:9">16:9</button><button type="button" data-f="9:16">9:16</button><button type="button" data-f="1:1">1:1</button><button type="button" data-f="4:5">4:5</button>
+              </div>
+            </div>
+          </div>
+          <div class="stage" id="stage">
+            <div class="art" id="art"></div>
+            <div class="cropbox" id="crop" aria-label="Frame. Drag to move, drag a corner to resize.">
+              <i class="g v1"></i><i class="g v2"></i><i class="g h1"></i><i class="g h2"></i>
+              <span class="hdl" data-h="nw"></span><span class="hdl" data-h="ne"></span><span class="hdl" data-h="sw"></span><span class="hdl" data-h="se"></span>
+            </div>
+            <div class="outbox" id="outbox" hidden><div class="art" id="outArt"></div></div>
+            <span class="badge">PROXY 960×540</span>
+            <span class="badge r" id="srcBadge"></span>
+          </div>
+          <div class="transport">
+            <button class="btn playbtn" id="playBtn" type="button" aria-label="Play"></button>
+            <span class="tc" id="tc">00:00:00:00</span><span class="tc dim">/</span><span class="tc dim" id="tcTotal"></span>
+            <span class="nowinfo"><span class="now" id="nowName"></span><span class="nowmusic" id="nowMusic"></span></span>
+          </div>
+        </section>
+
+        <aside class="side" aria-label="Inspector and activity">
+          <div class="inspector" id="insp"></div>
+          <div class="feed">
+            <div class="phead"><span>Activity</span><span class="count">newest first</span></div>
+            <ol id="feedList"></ol>
+          </div>
+        </aside>
+
+        <section class="tl" id="tl" aria-label="Timeline">
+          <div class="tlbar">
+            <div class="phead inline">Timeline&nbsp;<span class="count" id="tlCount"></span></div>
+            <div class="lockmsg" id="lockMsg" hidden>Claude is editing. The timeline unlocks when it finishes.</div>
+            <span class="spacer"></span>
+            <button class="btn sm" id="addTrack" type="button">+ Add soundtrack</button>
+            <button class="btn sm claude" id="claudeBtn" type="button">Run a sample Claude pass</button>
+          </div>
+          <div class="tlgrid">
+            <div class="heads" id="heads"></div>
+            <div class="tlscroll" id="tlScroll">
+              <div class="tlinner" id="tlInner">
+                <div class="ruler" id="ruler"></div>
+                <div class="lane" id="lane"></div>
+                <div class="alane" id="alane"></div>
+                <div id="mlanes"></div>
+                <div class="endline" id="endline"><span>END</span></div>
+                <div class="marker" id="marker" hidden></div>
+                <div class="playhead" id="playhead"></div>
+              </div>
+            </div>
+          </div>
+          <p class="hint">Drag a video clip to reorder it. Drag music sideways to move it in time, or up and down onto another soundtrack; it snaps to cuts. M mutes a track, Duck lowers it under speech, and the slider sets its volume. Striped red shows music that runs past the end of the video.</p>
+        </section>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec" id="workflow">
+    <div class="eyebrow">From footage to export</div>
+    <h2>Workflow</h2>
+    <p>Heavy work happens once, in the background, before you start editing. While you edit, nothing re-renders. The full-quality pass on your originals, including the audio mix, only runs at export.</p>
+    <ol class="steps">
+      <li><div class="sh"><h3>Import</h3><span class="who you">You</span></div><p>Point the app at a folder of 4K or 8K video and any music files. The originals are never modified or moved.</p><div class="load">Laptop load: <b>none</b></div></li>
+      <li><div class="sh"><h3>Prepare</h3><span class="who app">Background</span></div><p>FFmpeg makes a 960×540 proxy, thumbnails, a filmstrip and an audio track for each clip, plus a waveform image for each song. It runs once per file at low priority. This is the slowest step for 8K.</p><div class="load">Laptop load: <b>high, one time</b></div></li>
+      <li><div class="sh"><h3>Analyse</h3><span class="who app">Background</span></div><p>A transcript with word timings, scene cuts, a silence map and contact sheets for video. Tempo, beat and bar markers and loudness for music. This is how Claude "sees" and "hears" the material.</p><div class="load">Laptop load: <b>medium</b>, or none with cloud speech-to-text</div></li>
+      <li><div class="sh"><h3>Edit</h3><span class="who claude">Claude</span></div><p>You describe the video in Claude Code. Claude reads the analysis and sends commands such as add, move, trim, set frame and place music. The dashboard updates as each one lands.</p><div class="load">Laptop load: <b>low</b>. Claude's reasoning runs in the cloud</div></li>
+      <li><div class="sh"><h3>Review</h3><span class="who you">You</span></div><p>Watch the proxy preview, reorder clips, reframe shots, move songs between soundtracks and set their volume. Then tell Claude what to change next.</p><div class="load">Laptop load: <b>low</b>, one 540p video and a few audio tracks</div></li>
+      <li><div class="sh"><h3>Export</h3><span class="who app">Background</span></div><p>A single FFmpeg pass over the original files at full quality. Clip audio and every soundtrack are mixed in the same pass, with ducking and fades applied.</p><div class="load">Laptop load: <b>high</b>, but unattended</div></li>
+    </ol>
+  </section>
+
+  <section class="sec" id="architecture">
+    <div class="eyebrow">How the parts connect</div>
+    <h2>Architecture</h2>
+    <p class="prose">The <b>local server</b> is the only thing that writes the timeline. Claude and the dashboard both send it small commands, and it pushes every change to the dashboard straight away. Video and music only pass through FFmpeg.</p>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  O[Original 4K / 8K video] -->|once, in background| P[Proxy builder - FFmpeg]
+  M[Music files] --> P
+  P --> X[540p proxies, waveforms, audio]
+  X --> A[Analysis - transcript, scenes, beats]
+  A --> C[Claude Code]
+  C -->|commands via MCP| S[Local server - owns timeline.json]
+  D[Dashboard in your browser] -->|reorder, reframe, mix| S
+  S -->|live updates| D
+  X -->|preview playback| D
+  S --> R[Render queue - FFmpeg]
+  O --> R
+  M --> R
+  R --> E[Final export with audio mix]
+</pre>
+    </div>
+  </section>
+
+  <section class="sec" id="timeline-file">
+    <div class="eyebrow">The single source of truth</div>
+    <h2>Timeline file</h2>
+    <div class="twocol">
+      <pre class="code"><span class="c">// timeline.json, written only by the local server</span>
+{
+  <span class="k">"project"</span>: <span class="s">"harbour-trip"</span>,
+  <span class="k">"version"</span>: 42,
+  <span class="k">"format"</span>: { <span class="k">"aspect"</span>: <span class="s">"16:9"</span>, <span class="k">"width"</span>: 3840, <span class="k">"height"</span>: 2160, <span class="k">"fps"</span>: 25 },
+  <span class="k">"sequence"</span>: [
+    {
+      <span class="k">"id"</span>: <span class="s">"c4"</span>,
+      <span class="k">"source"</span>: <span class="s">"A002_C007.MP4"</span>,
+      <span class="k">"in"</span>: 31.40, <span class="k">"out"</span>: 50.00,
+      <span class="k">"crop"</span>: { <span class="k">"x"</span>: 0.20, <span class="k">"y"</span>: 0.12, <span class="k">"w"</span>: 0.70, <span class="k">"h"</span>: 0.70 },
+      <span class="k">"speech"</span>: true,
+      <span class="k">"setBy"</span>: <span class="s">"you"</span>
+    }
+  ],
+  <span class="k">"audio"</span>: {
+    <span class="k">"clipAudio"</span>: { <span class="k">"volume"</span>: 1.0, <span class="k">"mute"</span>: false },
+    <span class="k">"soundtracks"</span>: [
+      {
+        <span class="k">"id"</span>: <span class="s">"m1"</span>, <span class="k">"volume"</span>: 0.8, <span class="k">"mute"</span>: false,
+        <span class="k">"duck"</span>: { <span class="k">"on"</span>: true, <span class="k">"amountDb"</span>: -12 },
+        <span class="k">"items"</span>: [
+          { <span class="k">"id"</span>: <span class="s">"i1"</span>, <span class="k">"source"</span>: <span class="s">"music/low-tide.wav"</span>,
+            <span class="k">"start"</span>: 0.0, <span class="k">"in"</span>: 0.0, <span class="k">"out"</span>: 48.0,
+            <span class="k">"fadeIn"</span>: 0.5, <span class="k">"fadeOut"</span>: 1.0 }
+        ]
+      },
+      { <span class="k">"id"</span>: <span class="s">"m2"</span>, <span class="k">"volume"</span>: 0.6, <span class="k">"items"</span>: [ <span class="c">…</span> ] }
+    ]
+  }
+}</pre>
+      <ul class="notes">
+        <li><b>Crops are fractions, not pixels.</b> <code>w: 0.70</code> means 70% of the frame width. The same numbers fit the 960×540 proxy you preview and the 7680×4320 original that gets exported.</li>
+        <li><b>Video order is the order of the array.</b> The video track has no gaps. Moving a clip closes the hole it left behind.</li>
+        <li><b>Music is placed by time.</b> Each song has a <code>start</code> on the timeline, plus <code>in</code> and <code>out</code> points inside the song file.</li>
+        <li><b><code>speech</code> marks clips with talking,</b> from the transcript. Ducking uses it to know when to lower the music.</li>
+        <li><b><code>setBy</code> records who last touched a clip.</b> Claude leaves anything marked <code>you</code> alone unless you ask.</li>
+        <li><b><code>version</code> goes up with every change.</b> Each version is kept, which gives you undo and a full history of the edit.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="sec" id="music">
+    <div class="eyebrow">Audio tracks</div>
+    <h2>Music and soundtracks</h2>
+    <p class="prose">The timeline has one <b>clip audio</b> track that follows the video, and <b>up to four soundtracks</b> for music. Songs on different soundtracks play at the same time, so you can layer a bed of ambient pads under a percussion loop, or keep an alternate song muted on its own track for comparison.</p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Control</th><th>What it does</th><th>Notes</th></tr></thead>
+        <tbody>
+          <tr><td>Add soundtrack</td><td>Adds a new music track below the others.</td><td>Up to four. Each gets its own colour.</td></tr>
+          <tr><td>Place a song</td><td>Pick a song in the Music tab and it lands on the selected soundtrack at the playhead.</td><td>If it would overlap another song on that track, it moves to start after it.</td></tr>
+          <tr><td>Move a song</td><td>Drag sideways to change when it starts, or up and down to move it to another soundtrack.</td><td>Snaps to cuts within 0.4 seconds, otherwise to the nearest half second.</td></tr>
+          <tr><td>Volume and mute</td><td>Each track has a volume slider and an M button.</td><td>The waveform shrinks as you lower the volume.</td></tr>
+          <tr><td>Duck</td><td>Lowers that soundtrack by 12 dB while someone is speaking.</td><td>Striped sections show where it applies. Uses the transcript.</td></tr>
+          <tr><td>Beat markers</td><td>Faint lines on each song mark the start of every bar.</td><td>From tempo analysis. Lets Claude cut on the beat later.</td></tr>
+          <tr><td>Past the end</td><td>Music that runs past the last video frame is striped red.</td><td>The export fades it out over the last 2 seconds.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <ul class="notes" style="max-width:76ch">
+      <li><b>Music doesn't move with the video.</b> Reordering clips leaves songs where they are in time. After a big restructure, Claude can line music back up with the new cuts and says so in the activity feed. The sample Claude pass does this for "Rope and Sail".</li>
+      <li><b>Preview mixing is cheap.</b> The browser plays a few compressed audio tracks with Web Audio, which barely registers on an 8 GB laptop compared with video.</li>
+    </ul>
+  </section>
+
+  <section class="sec" id="claude-tools">
+    <div class="eyebrow">MCP server</div>
+    <h2>Claude's commands</h2>
+    <p>Claude edits through a small set of tools instead of rewriting the file. Each command is checked before it is applied, so Claude cannot leave the timeline in a broken state.</p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Command</th><th>What it does</th><th>Typical use</th></tr></thead>
+        <tbody>
+          <tr class="grp"><td colspan="3">Reading</td></tr>
+          <tr><td><code>list_media</code></td><td>Lists every video clip and song with length, resolution or tempo, and where each is used.</td><td>Getting oriented at the start</td></tr>
+          <tr><td><code>get_analysis(clip)</code></td><td>Returns the transcript, scene cuts, silence map and a contact sheet image.</td><td>Finding the best take or a quote</td></tr>
+          <tr><td><code>get_music_analysis(song)</code></td><td>Returns tempo, beat and bar markers, loudness and quiet sections.</td><td>Choosing where a song starts</td></tr>
+          <tr><td><code>get_timeline</code></td><td>Returns the video sequence, every audio track and the version number.</td><td>Before every round of edits</td></tr>
+          <tr><td><code>get_activity(since)</code></td><td>Returns what changed since a version, including your own moves.</td><td>Noticing what you changed by hand</td></tr>
+          <tr><td><code>get_selection</code></td><td>Returns the clip, song or time range you have selected in the dashboard.</td><td>"Tighten this part"</td></tr>
+          <tr class="grp"><td colspan="3">Video</td></tr>
+          <tr><td><code>add_clip(clip, after)</code></td><td>Places a clip on the timeline after another one.</td><td>Building the first cut</td></tr>
+          <tr><td><code>move_clip(clip, after)</code></td><td>Moves a clip to sit after another clip, by ID rather than position.</td><td>Restructuring the story</td></tr>
+          <tr><td><code>trim_clip(clip, in, out)</code></td><td>Sets the start and end points inside the source file.</td><td>Cutting dead air and ums</td></tr>
+          <tr><td><code>set_crop(clip, x, y, w, h)</code></td><td>Sets the frame as fractions, snapped to the sequence format.</td><td>Reframing for vertical video</td></tr>
+          <tr><td><code>remove_clip(clip)</code></td><td>Takes a clip off the timeline. It stays in the bin.</td><td>Dropping weak shots</td></tr>
+          <tr class="grp"><td colspan="3">Music</td></tr>
+          <tr><td><code>add_soundtrack()</code></td><td>Adds a music track, up to four.</td><td>Layering a second song</td></tr>
+          <tr><td><code>place_music(song, track, start)</code></td><td>Puts a song on a soundtrack at a time, refusing overlaps on that track.</td><td>Scoring the opening</td></tr>
+          <tr><td><code>move_music(item, track, start)</code></td><td>Moves a song in time or to another soundtrack.</td><td>Lining music up with a new cut</td></tr>
+          <tr><td><code>trim_music(item, in, out)</code></td><td>Sets which part of the song plays.</td><td>Starting on the chorus</td></tr>
+          <tr><td><code>set_mix(track, volume, mute)</code></td><td>Sets a track's volume and mute, including clip audio.</td><td>Balancing music against speech</td></tr>
+          <tr><td><code>set_ducking(track, on, amount_db)</code></td><td>Turns ducking under speech on or off for a soundtrack.</td><td>Keeping the interview clear</td></tr>
+          <tr><td><code>remove_music(item)</code></td><td>Takes a song off its soundtrack.</td><td>Trying a different song</td></tr>
+          <tr class="grp"><td colspan="3">Output</td></tr>
+          <tr><td><code>check_frame(clip, time)</code></td><td>Pulls one full-resolution still from the original file.</td><td>Checking sharpness on a tight crop</td></tr>
+          <tr><td><code>queue_render(preset)</code></td><td>Adds the final export, with the audio mix, to the background queue.</td><td>When you say the edit is done</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="sec" id="sharing">
+    <div class="eyebrow">You and Claude on one timeline</div>
+    <h2>Shared editing rules</h2>
+    <ul class="notes" style="max-width:76ch">
+      <li><b>One writer.</b> Only the local server changes <code>timeline.json</code>. You and Claude send it commands, so neither of you can overwrite the other's whole file.</li>
+      <li><b>Commands name clips and songs, not positions.</b> "Move clip A after clip C" still makes sense if you reordered things a second earlier, so you can set music volume while Claude trims a clip.</li>
+      <li><b>Short lock for big jobs.</b> When Claude restructures the whole sequence, the timeline shows "Claude is editing" and locks for a few seconds. Try the sample pass in the mockup to see it.</li>
+      <li><b>Claude reads your changes first.</b> Your moves go into the same activity feed, and Claude checks it before editing, so it does not undo your work by following an older plan.</li>
+      <li><b>Your edits stick.</b> A clip you framed by hand is marked as yours, and Claude skips it unless you ask. Reframe "Rope close-up" before running the sample pass to see this.</li>
+      <li><b>One undo history.</b> Every step is labelled with who made it, so you can step back through your changes and Claude's, including music moves and mix changes.</li>
+    </ul>
+  </section>
+
+  <section class="sec" id="performance">
+    <div class="eyebrow">8 GB RAM, integrated graphics</div>
+    <h2>Keeping the laptop light</h2>
+    <p>Claude's thinking happens in the cloud, but decoding and encoding video happens on your machine. The plan is to do that work once, in the background, and keep it away from your editing session.</p>
+    <div class="perf">
+      <section><h3>Preview</h3><ul>
+        <li><b>Proxies only.</b> The dashboard plays 960×540 H.264 copies, never the 4K or 8K files.</li>
+        <li><b>Smooth scrubbing.</b> Proxies have a keyframe every 12 frames, so jumping around the timeline is instant.</li>
+        <li><b>One video at a time.</b> The bin and timeline show still thumbnails and pre-drawn waveforms. Only the player decodes video.</li>
+        <li><b>Crops and mixes cost nothing.</b> The frame is drawn on screen over the proxy, and volume changes apply live in the browser. Nothing is re-encoded until export.</li>
+      </ul></section>
+      <section><h3>Background jobs</h3><ul>
+        <li><b>One job at a time,</b> at low priority, so the laptop stays usable and memory stays within 8 GB.</li>
+        <li><b>Hardware encoding.</b> FFmpeg can use Intel Quick Sync or AMD's encoder when your chip supports the codec. 8K H.265 is the format most likely to need the slower CPU path.</li>
+        <li><b>Resumable.</b> If the laptop sleeps, the queue picks up where it stopped.</li>
+      </ul></section>
+      <section><h3>Analysis</h3><ul>
+        <li><b>Runs on proxies,</b> so scene detection and contact sheets read small files.</li>
+        <li><b>Speech-to-text</b> can use a small local Whisper model or a cloud service, which moves the heaviest analysis off the laptop.</li>
+        <li><b>Beat detection is quick.</b> Tempo analysis on a song takes seconds, even on a basic CPU.</li>
+        <li><b>Images, not video, for Claude.</b> A few frames per scene on a contact sheet is enough for Claude to judge shots.</li>
+      </ul></section>
+      <section><h3>Export and storage</h3><ul>
+        <li><b>RAM stays flat.</b> FFmpeg streams through the video, so a long 8K export takes time but not memory.</li>
+        <li><b>One pass for picture and sound.</b> The audio mix, ducking and fades are part of the same export, so there is no separate audio render.</li>
+        <li><b>Check a frame, not the video.</b> One full-res still from the original confirms a tight crop is sharp.</li>
+        <li><b>External SSD</b> for originals. Proxies and music are small enough to keep on the laptop.</li>
+      </ul></section>
+    </div>
+  </section>
+
+  <section class="sec" id="stack">
+    <div class="eyebrow">Suggested build</div>
+    <h2>Tech stack</h2>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Part</th><th>Suggestion</th><th>Why</th></tr></thead>
+        <tbody>
+          <tr><td>Dashboard</td><td>A web page in your normal browser, plain JavaScript or Svelte</td><td>Lighter than a desktop app that bundles its own browser</td></tr>
+          <tr><td>Preview audio</td><td>Web Audio API in the browser</td><td>Mixes clip audio and soundtracks live with per-track volume</td></tr>
+          <tr><td>Local server</td><td>Node.js or Python, a few hundred lines</td><td>Owns the timeline, serves proxies, pushes live updates over a WebSocket</td></tr>
+          <tr><td>Claude link</td><td>MCP server exposing the commands above</td><td>Claude Code calls checked tools instead of editing raw JSON</td></tr>
+          <tr><td>Video and audio work</td><td>FFmpeg with hardware acceleration where available</td><td>Proxies, waveforms, stills and the final render with the audio mix</td></tr>
+          <tr><td>Ducking at export</td><td>FFmpeg's sidechain compressor, keyed by the speech clips</td><td>Lowers music under speech in the same export pass</td></tr>
+          <tr><td>Speech-to-text</td><td>whisper.cpp (small model) or a cloud API</td><td>Word-level timestamps for cutting on speech and for ducking</td></tr>
+          <tr><td>Music analysis</td><td>librosa or aubio</td><td>Tempo, beat and bar markers for placing music</td></tr>
+          <tr><td>Scene detection</td><td>PySceneDetect on proxies</td><td>Finds shot changes inside long clips</td></tr>
+          <tr><td>Project data</td><td><code>timeline.json</code> plus a versions folder</td><td>Readable, easy to undo, easy to export to other editors later</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="sec" id="roadmap">
+    <div class="eyebrow">What to build first</div>
+    <h2>Roadmap</h2>
+    <div class="phases">
+      <div class="phase now"><h3>Version 1</h3><ul>
+        <li>Import, proxies and analysis queue</li>
+        <li>Media bin with video and music tabs</li>
+        <li>Proxy player and a video track with drag to reorder</li>
+        <li>Frame box with format presets</li>
+        <li>Clip audio plus up to four soundtracks, with volume, mute and ducking</li>
+        <li>Claude commands over MCP, activity feed, undo</li>
+        <li>Full-res frame check and final render queue</li>
+      </ul></div>
+      <div class="phase"><h3>Version 2</h3><ul>
+        <li>Trim by dragging clip and song edges</li>
+        <li>Fade handles and volume curves on music</li>
+        <li>Snap cuts to the beat</li>
+        <li>Claude's edits as proposals you accept or reject</li>
+        <li>Captions from the transcript</li>
+      </ul></div>
+      <div class="phase"><h3>Later</h3><ul>
+        <li>B-roll and overlay video tracks</li>
+        <li>Songs that stay attached to a clip when it moves</li>
+        <li>Transitions</li>
+        <li>Frames that follow a moving subject</li>
+        <li>Export to Premiere Pro or DaVinci Resolve</li>
+      </ul></div>
+    </div>
+  </section>
+
+  <section class="sec" id="questions">
+    <div class="eyebrow">Still to decide</div>
+    <h2>Open questions</h2>
+    <ol class="qs">
+      <li><b>Does "adjust the frame" only mean crop and reposition?</b><span>If you also want to set where a clip starts and ends by dragging its edges, trimming moves from version 2 into version 1.</span></li>
+      <li><b>Where will your music come from?</b><span>Your own files, a royalty-free library, or generated music. This decides whether the app needs a music browser and how licensing is tracked.</span></li>
+      <li><b>What CPU is in the laptop, and what format do your cameras record?</b><span>This decides whether 8K proxies and exports can use hardware acceleration or fall back to the slower CPU path.</span></li>
+      <li><b>What kind of videos are you making?</b><span>Talking-head, travel, short-form or gameplay footage each need different analysis, and it decides which format preset is the default.</span></li>
+    </ol>
+  </section>
+</div>
+
+<script>
+(function(){
+  var META={
+    c1:{name:'Harbour wide, dawn',file:'A001_C004.MP4',res:'8K',codec:'H.265 10-bit',hue:205,sx:74,sy:28,px:28},
+    c2:{name:'Walking to the boat',file:'A001_C011.MP4',res:'4K',codec:'H.264',hue:28,sx:18,sy:24,px:60,speech:true},
+    c3:{name:'Rope close-up',file:'B002_C002.MP4',res:'4K',codec:'H.264',hue:38,sx:82,sy:18,px:46},
+    c4:{name:'Interview on deck',file:'A002_C007.MP4',res:'8K',codec:'H.265 10-bit',hue:192,sx:86,sy:22,px:54,speech:true},
+    c5:{name:'Drone pull-back',file:'A002_C015.MP4',res:'8K',codec:'H.265 10-bit',hue:215,sx:50,sy:34,px:66},
+    c6:{name:'Hands on the wheel',file:'B002_C009.MP4',res:'4K',codec:'H.264',hue:16,sx:30,sy:20,px:40},
+    c7:{name:'Sunset silhouette',file:'A003_C001.MP4',res:'8K',codec:'H.265 10-bit',hue:8,sx:56,sy:40,px:36}
+  };
+  var SONGS={
+    s1:{name:'Low Tide',file:'low-tide.wav',len:48,bpm:84,mood:'Ambient pads'},
+    s2:{name:'Harbour Lights',file:'harbour-lights.mp3',len:36,bpm:100,mood:'Acoustic guitar'},
+    s3:{name:'Rope and Sail',file:'rope-and-sail.wav',len:22,bpm:120,mood:'Light percussion'},
+    s4:{name:'Evening Swell',file:'evening-swell.wav',len:40,bpm:72,mood:'Strings'}
+  };
+  var SRC={'8K':[7680,4320],'4K':[3840,2160]};
+  var RATIO={'16:9':16/9,'9:16':9/16,'1:1':1,'4:5':4/5};
+  var EXPORT={'16:9':[3840,2160],'9:16':[2160,3840],'1:1':[2160,2160],'4:5':[2160,2700]};
+  var COLORS=['m1','m2','m3','m4'];
+  var DUR={c1:12.4,c2:9.0,c3:6.2,c4:18.6,c5:11.0,c6:7.4,c7:10.2};
+  function full(){return {x:0,y:0,w:1,h:1};}
+  var S={format:'16:9',order:['c1','c4','c2','c3','c5'],clips:{},clipAudio:{vol:1,mute:false},n:3,tn:3,
+    tracks:[{id:'m1',label:'M1',color:'m1',vol:0.8,mute:false,duck:false,items:[{id:'i1',song:'s1',start:0,dur:48}]},
+            {id:'m2',label:'M2',color:'m2',vol:0.6,mute:false,duck:false,items:[{id:'i2',song:'s3',start:31,dur:22}]}]};
+  Object.keys(META).forEach(function(id){S.clips[id]={dur:DUR[id],crop:full(),by:null};});
+  S.clips.c4.crop={x:0.2,y:0.12,w:0.7,h:0.7};
+  ['c1','c2','c3','c4','c5'].forEach(function(id){S.clips[id].by='claude';});
+
+  var ui={sel:'c1',t:0,playing:false,view:'frame',locked:false,flash:{},feed:[],hist:[],pps:16,rendered:false,
+    binTab:'video',selTrack:'m1',selMusic:null,volBefore:null};
+  var $=function(id){return document.getElementById(id);};
+  var binList=$('binList'),lane=$('lane'),alane=$('alane'),mlanes=$('mlanes'),heads=$('heads'),ruler=$('ruler'),inner=$('tlInner'),scroll=$('tlScroll'),marker=$('marker'),playhead=$('playhead');
+  var stage=$('stage'),artEl=$('art'),cropEl=$('crop'),outbox=$('outbox'),outArt=$('outArt');
+  var each=function(list,fn){Array.prototype.forEach.call(list,fn);};
+
+  function clamp(v,a,b){return Math.max(a,Math.min(b,v));}
+  function ratio(){return RATIO[S.format];}
+  function art(id){var m=META[id],h=m.hue;
+    return ['radial-gradient(circle at '+m.sx+'% '+m.sy+'%, hsl('+(h+35)+' 95% 90%) 0 3%, hsla('+(h+35)+',95%,82%,.35) 6%, transparent 15%)',
+      'radial-gradient(circle at '+m.px+'% 43%, hsl('+h+' 35% 13%) 0 4.2%, transparent 4.6%)',
+      'radial-gradient(ellipse 4.2% 22% at '+m.px+'% 72%, hsl('+h+' 35% 13%) 0 97%, transparent 100%)',
+      'linear-gradient(180deg, hsl('+h+' 50% 56%) 0%, hsl('+(h+25)+' 65% 76%) 55%, hsl('+(h-15)+' 32% 30%) 55.4%, hsl('+(h-15)+' 38% 15%) 100%)'].join(',');}
+  function hash(s){var h=2166136261;for(var i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619);}return h>>>0;}
+  function rng(seed){var a=seed>>>0;return function(){a=(a+0x6D2B79F5)|0;var t=Math.imul(a^(a>>>15),1|a);t=(t+Math.imul(t^(t>>>7),61|t))^t;return ((t^(t>>>14))>>>0)/4294967296;};}
+  function wave(key,w,amp){var n=clamp(Math.floor(w/3),10,420),r=rng(hash(key)),p=0.5,out='';
+    for(var i=0;i<n;i++){p=clamp(p+(r()-0.5)*0.35,0.15,1);var h=(0.2+0.8*p*(0.6+0.4*r()))*19*amp;
+      out+='<rect x="'+i+'" y="'+(10-h/2).toFixed(2)+'" width="0.62" height="'+h.toFixed(2)+'"/>';}
+    return '<svg class="wv" viewBox="0 0 '+n+' 20" preserveAspectRatio="none" aria-hidden="true">'+out+'</svg>';}
+  function tc(t){t=Math.max(0,t);var f=Math.floor((t%1)*25),s=Math.floor(t)%60,m=Math.floor(t/60)%60,h=Math.floor(t/3600);
+    return [h,m,s,f].map(function(n){return String(n).padStart(2,'0');}).join(':');}
+  function secs(d){return d.toFixed(1)+'s';}
+  function pct(v){return (v*100).toFixed(1)+'%';}
+  function now(){var d=new Date();return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');}
+  function starts(){var t=0;return S.order.map(function(id){var o={id:id,start:t,dur:S.clips[id].dur};t+=o.dur;return o;});}
+  function total(){return S.order.reduce(function(a,id){return a+S.clips[id].dur;},0);}
+  function clipAt(t){var st=starts();for(var i=0;i<st.length;i++){if(t<st[i].start+st[i].dur)return st[i];}return st[st.length-1];}
+  function syncT(){var o=starts().filter(function(o){return o.id===ui.sel;})[0];if(!o){ui.sel=S.order[0];o=starts()[0];}
+    if(ui.t<o.start||ui.t>=o.start+o.dur)ui.t=o.start;}
+  function seekClip(id){var o=starts().filter(function(o){return o.id===id;})[0];if(o){ui.sel=id;ui.t=o.start;}}
+  function push(label){ui.hist.push({label:label,s:JSON.stringify(S)});if(ui.hist.length>60)ui.hist.shift();}
+  function log(who,text,time){ui.feed.unshift({who:who,text:text,time:time||now()});if(ui.feed.length>40)ui.feed.pop();renderFeed();}
+  function flash(id){ui.flash[id]=true;setTimeout(function(){delete ui.flash[id];var c=inner.querySelector('[data-id="'+id+'"],[data-item="'+id+'"]');if(c)c.classList.remove('flash');},1900);}
+  function fitCrop(c){var k=16/(9*ratio()),w=1,h=k;if(h>1){h=1;w=1/k;}var cx=c.x+c.w/2,cy=c.y+c.h/2;
+    return {x:clamp(cx-w/2,0,1-w),y:clamp(cy-h/2,0,1-h),w:w,h:h};}
+  /* music helpers */
+  function trackById(id){return S.tracks.filter(function(t){return t.id===id;})[0];}
+  function findItem(iid){for(var i=0;i<S.tracks.length;i++){var t=S.tracks[i];for(var j=0;j<t.items.length;j++){if(t.items[j].id===iid)return {t:t,it:t.items[j]};}}return null;}
+  function musicEnd(){var e=0;S.tracks.forEach(function(t){t.items.forEach(function(it){e=Math.max(e,it.start+it.dur);});});return e;}
+  function cuts(){var c=starts().map(function(o){return o.start;});c.push(total());return c;}
+  function snapT(v){var cs=cuts();for(var i=0;i<cs.length;i++){if(Math.abs(cs[i]-v)<0.4)return {t:Math.round(cs[i]*100)/100,cut:true};}return {t:Math.max(0,Math.round(v*2)/2),cut:false};}
+  function resolve(t,it){var guard=0,moved=true;while(moved&&guard<20){moved=false;guard++;
+    t.items.forEach(function(o){if(o===it)return;if(it.start<o.start+o.dur-0.001&&o.start<it.start+it.dur-0.001){it.start=Math.round((o.start+o.dur)*100)/100;moved=true;}});}}
+  function speechSpans(){return starts().filter(function(o){return META[o.id].speech;}).map(function(o){return {start:o.start,end:o.start+o.dur};});}
+  function freeColor(){var used={};S.tracks.forEach(function(t){used[t.color]=1;});for(var i=0;i<COLORS.length;i++){if(!used[COLORS[i]])return COLORS[i];}return 'm1';}
+  function addTrack(){if(S.tracks.length>=4)return null;var num=S.tn++;var t={id:'m'+num,label:'M'+num,color:freeColor(),vol:0.8,mute:false,duck:false,items:[]};S.tracks.push(t);return t;}
+
+  /* ---------- renderers ---------- */
+  function renderBin(){
+    each(document.querySelectorAll('#binTabs button'),function(b){b.classList.toggle('on',b.dataset.tab===ui.binTab);});
+    if(ui.binTab==='video'){var on={};S.order.forEach(function(id){on[id]=1;});
+      binList.innerHTML=Object.keys(META).map(function(id){var m=META[id],used=!!on[id];
+        return '<li><button type="button" class="binitem'+(id===ui.sel&&!ui.selMusic?' sel':'')+'" data-id="'+id+'"><span class="thumb" style="background:'+art(id)+'"></span><span class="bmeta"><span class="bname">'+m.name+'</span><span class="bfile">'+m.file+' · '+m.res+' · '+secs(S.clips[id].dur)+'</span><span class="bstat '+(used?'used':'unused')+'">'+(used?'On timeline':'Unused · click to add')+'</span></span></button></li>';}).join('');
+      $('binCount').textContent=Object.keys(META).length+' clips';
+    } else {var tgt=trackById(ui.selTrack)||S.tracks[0];
+      binList.innerHTML=Object.keys(SONGS).map(function(sid){var s=SONGS[sid],uses=0;S.tracks.forEach(function(t){t.items.forEach(function(it){if(it.song===sid)uses++;});});
+        var action=tgt?'Add to '+tgt.label+' at playhead':(S.tracks.length<4?'Add as a new soundtrack':'All soundtracks removed');
+        return '<li><button type="button" class="binitem" data-song="'+sid+'"><span class="thumb sthumb">'+wave(sid,190,0.9)+'</span><span class="bmeta"><span class="bname">'+s.name+'</span><span class="bfile">'+s.mood+' · '+secs(s.len)+' · '+s.bpm+' BPM</span><span class="bstat unused">'+action+(uses?' · used '+uses+'×':'')+'</span></span></button></li>';}).join('');
+      $('binCount').textContent=Object.keys(SONGS).length+' songs';}}
+  function renderHeads(){
+    heads.innerHTML='<div class="hrow h-ruler"></div><div class="hrow h-v"><span class="tname"><b>V1</b>Video</span></div>'+
+      '<div class="hrow h-a" style="--tc:var(--audio)"><span class="tname"><b>A1</b>Clip audio</span><span class="tctl"><button type="button" class="tbtn'+(S.clipAudio.mute?' on':'')+'" data-act="amute" aria-pressed="'+S.clipAudio.mute+'" title="Mute clip audio">M</button><input type="range" id="vol-a1" min="0" max="100" value="'+Math.round(S.clipAudio.vol*100)+'" aria-label="Clip audio volume" data-vol="a1"></span></div>'+
+      S.tracks.map(function(t){return '<div class="hrow h-m'+(ui.selTrack===t.id?' tsel':'')+'" data-track="'+t.id+'" style="--tc:var(--'+t.color+')"><span class="tname"><i class="sw"></i><b>'+t.label+'</b>Music<button type="button" class="tx" data-act="remove" aria-label="Remove soundtrack '+t.label+'" title="Remove soundtrack">×</button></span><span class="tctl"><button type="button" class="tbtn'+(t.mute?' on':'')+'" data-act="mute" aria-pressed="'+t.mute+'" title="Mute">M</button><button type="button" class="tbtn'+(t.duck?' on':'')+'" data-act="duck" aria-pressed="'+t.duck+'" title="Lower under speech">Duck</button><input type="range" id="vol-'+t.id+'" min="0" max="100" value="'+Math.round(t.vol*100)+'" aria-label="'+t.label+' volume" data-vol="'+t.id+'"></span></div>';}).join('');}
+  function renderAudioLanes(){var pps=ui.pps,T=total(),sp=speechSpans();
+    alane.innerHTML=S.order.map(function(id){var w=S.clips[id].dur*pps;return '<div class="ablk" style="width:'+w+'px"><div>'+wave(id+'a',w,(META[id].speech?1:0.42)*(0.3+0.7*S.clipAudio.vol))+'</div></div>';}).join('');
+    alane.classList.toggle('muted',S.clipAudio.mute);
+    mlanes.innerHTML=S.tracks.map(function(t){
+      var items=t.items.map(function(it){var s=SONGS[it.song],w=it.dur*pps,bar=4*60/s.bpm*pps,end=it.start+it.dur;
+        var duck='';if(t.duck){sp.forEach(function(x){var a=Math.max(x.start,it.start),b=Math.min(x.end,end);if(b>a)duck+='<span class="duck" style="left:'+((a-it.start)*pps)+'px;width:'+((b-a)*pps)+'px"><em>−12 dB</em></span>';});}
+        var past='';if(end>T+0.01){past='<span class="past" style="left:'+((Math.max(T,it.start)-it.start)*pps)+'px;right:0"></span>';}
+        return '<div class="mitem'+(ui.selMusic===it.id?' sel':'')+(ui.flash[it.id]?' flash':'')+'" data-item="'+it.id+'" data-track="'+t.id+'" tabindex="0" role="button" aria-label="'+s.name+' on '+t.label+', starts at '+secs(it.start)+'" style="left:'+(it.start*pps)+'px;width:'+w+'px"><span class="beats" style="background-size:'+bar+'px 100%"></span>'+wave(it.song+it.id,w,0.3+0.7*t.vol)+duck+past+'<span class="mname">'+s.name+'</span><span class="mmeta">'+secs(it.dur)+' · '+s.bpm+' BPM</span><button type="button" class="mx" data-del="'+it.id+'" aria-label="Remove '+s.name+'" title="Remove from timeline">×</button></div>';}).join('');
+      var empty=t.items.length?'':'<span class="mempty">Empty. Pick a song in the Music tab to add it here.</span>';
+      return '<div class="mlane'+(t.mute?' muted':'')+(ui.selTrack===t.id?' tsel':'')+'" data-track="'+t.id+'" style="--tc:var(--'+t.color+')">'+empty+items+'</div>';}).join('');}
+  function renderTimeline(){var T=total(),L=Math.max(T,musicEnd())+1;ui.pps=Math.max(14,(scroll.clientWidth-2)/L);var pps=ui.pps;
+    inner.style.width=(L*pps)+'px';
+    var step=pps*5<44?10:5,tk='';for(var s=0;s<=L;s+=step){tk+='<span class="tick" style="left:'+(s*pps)+'px">'+tc(s).slice(3,8)+'</span>';}
+    ruler.innerHTML=tk;
+    lane.innerHTML=S.order.map(function(id){var m=META[id],c=S.clips[id],cr=c.crop,tags='';
+      if(!(cr.w>0.999&&cr.h>0.999))tags+='<span class="tag">Framed</span>';
+      if(c.by==='you')tags+='<span class="tag you">You</span>';
+      return '<div class="card'+(id===ui.sel&&!ui.selMusic?' sel':'')+(ui.flash[id]?' flash':'')+'" data-id="'+id+'" tabindex="0" role="button" aria-label="'+m.name+', '+secs(c.dur)+'" style="width:'+(c.dur*pps)+'px"><div class="cin" style="background:'+art(id)+';background-size:cover"><span class="tags">'+tags+'</span><span class="cl">'+m.name+'</span><span class="cd">'+secs(c.dur)+'</span></div></div>';}).join('');
+    renderHeads();renderAudioLanes();
+    $('endline').style.left=(T*pps)+'px';
+    $('tlCount').textContent=S.order.length+' clips · '+secs(T)+' · '+S.tracks.length+' soundtrack'+(S.tracks.length===1?'':'s');
+    $('tcTotal').textContent=tc(T);
+    $('tl').classList.toggle('locked',ui.locked);
+    $('addTrack').disabled=ui.locked||S.tracks.length>=4;
+    $('addTrack').title=S.tracks.length>=4?'Four soundtracks is the limit':'Add a music track';
+    updateClock();}
+  function renderStage(){var id=ui.sel,c=S.clips[id].crop,a=art(id),m=META[id];
+    artEl.style.background=a;outArt.style.background=a;
+    var frame=ui.view==='frame';cropEl.hidden=!frame;outbox.hidden=frame;
+    cropEl.style.left=(c.x*100)+'%';cropEl.style.top=(c.y*100)+'%';cropEl.style.width=(c.w*100)+'%';cropEl.style.height=(c.h*100)+'%';
+    if(!frame){var r=ratio(),sr=16/9,wp,hp;if(r>=sr){wp=100;hp=sr/r*100;}else{hp=100;wp=r/sr*100;}
+      outbox.style.width=wp+'%';outbox.style.height=hp+'%';
+      outArt.style.width=(100/c.w)+'%';outArt.style.height=(100/c.h)+'%';outArt.style.left=(-c.x/c.w*100)+'%';outArt.style.top=(-c.y/c.h*100)+'%';}
+    stage.classList.toggle('locked',ui.locked);
+    $('srcBadge').textContent='SOURCE '+m.res;
+    $('nowName').textContent=m.name;}
+  function renderInspector(){var f=ui.selMusic?findItem(ui.selMusic):null;if(ui.selMusic&&!f)ui.selMusic=null;
+    if(f){renderMusicInspector(f);return;}
+    var id=ui.sel,m=META[id],c=S.clips[id],cr=c.crop,src=SRC[m.res],ex=EXPORT[S.format];
+    var cw=Math.round(src[0]*cr.w),ch=Math.round(src[1]*cr.h),sc=cw/ex[0];
+    var by=c.by==='you'?'<span class="who you">Set by you</span>':c.by==='claude'?'<span class="who claude">Set by Claude</span>':'<span class="who none">Untouched</span>';
+    var q=sc>=0.999?'<div class="quality ok">Sharp. The frame holds '+sc.toFixed(2)+'× the pixels the export needs.</div>'
+      :'<div class="quality warn">Upscaled '+(1/sc).toFixed(2)+'× at export. Check a full-res frame before rendering.</div>';
+    $('insp').innerHTML='<div class="phead"><span>Selected clip</span>'+by+'</div><div class="ib"><div class="ititle">'+m.name+'</div><div class="ifile">'+m.file+(m.speech?' · speech':'')+'</div>'+
+      '<dl class="kv"><dt>Source</dt><dd>'+src[0]+' × '+src[1]+' · '+m.codec+'</dd><dt>Preview</dt><dd>960 × 540 proxy</dd><dt>Length</dt><dd>'+secs(c.dur)+'</dd>'+
+      '<dt>Frame</dt><dd>x '+pct(cr.x)+' · y '+pct(cr.y)+'<br>w '+pct(cr.w)+' · h '+pct(cr.h)+'</dd><dt>Frame in source</dt><dd>'+cw+' × '+ch+' px</dd><dt>Export</dt><dd>'+ex[0]+' × '+ex[1]+'</dd></dl>'+q+
+      '<div class="ibtns"><button type="button" class="btn sm" data-act="reset"'+(ui.locked?' disabled':'')+'>Reset frame</button><button type="button" class="btn sm" data-act="check">Check full-res frame</button></div></div>';}
+  function renderMusicInspector(f){var t=f.t,it=f.it,s=SONGS[it.song],T=total(),end=it.start+it.dur,barS=4*60/s.bpm;
+    var q=end>T+0.01?'<div class="quality warn">Runs '+(end-T).toFixed(1)+'s past the end of the video. The export fades it out over the last 2 seconds.</div>'
+      :'<div class="quality ok">Ends inside the video at '+tc(end)+' and fades out over 1 second.</div>';
+    $('insp').innerHTML='<div class="phead"><span>Selected music</span><span class="who trk" style="--tc:var(--'+t.color+')">'+t.label+'</span></div><div class="ib"><div class="ititle">'+s.name+'</div><div class="ifile">'+s.file+' · '+s.mood+'</div>'+
+      '<dl class="kv"><dt>Soundtrack</dt><dd>'+t.label+' · '+Math.round(t.vol*100)+'%'+(t.mute?' · muted':'')+'</dd><dt>Starts</dt><dd>'+tc(it.start)+'</dd><dt>Length</dt><dd>'+secs(it.dur)+'</dd><dt>Ends</dt><dd>'+tc(end)+'</dd>'+
+      '<dt>Tempo</dt><dd>'+s.bpm+' BPM · bar every '+barS.toFixed(2)+'s</dd><dt>Ducking</dt><dd>'+(t.duck?'On · −12 dB under speech':'Off')+'</dd></dl>'+q+
+      '<div class="ibtns"><button type="button" class="btn sm" data-act="mjump">Jump to start</button><button type="button" class="btn sm" data-act="mdel"'+(ui.locked?' disabled':'')+'>Remove from timeline</button></div></div>';}
+  function renderFeed(){$('feedList').innerHTML=ui.feed.map(function(f){var label=f.who==='you'?'You':f.who==='claude'?'Claude':'App';
+      return '<li><span class="who '+f.who+'">'+label+'</span><span>'+f.text+'</span><span class="ft">'+f.time+'</span></li>';}).join('');}
+  function renderBar(){var u=$('undoBtn'),h=ui.hist[ui.hist.length-1];u.disabled=!h||ui.locked;u.title=h?'Undo: '+h.label:'Nothing to undo';
+    each(document.querySelectorAll('#fmtSeg button'),function(b){b.classList.toggle('on',b.dataset.f===S.format);b.disabled=ui.locked;});
+    each(document.querySelectorAll('#viewSeg button'),function(b){b.classList.toggle('on',b.dataset.view===ui.view);});
+    $('lockMsg').hidden=!ui.locked;$('claudeBtn').disabled=ui.locked;
+    var ex=EXPORT[S.format];$('exportChip').textContent='Export · '+ex[0]+'×'+ex[1];
+    $('renderChip').hidden=!ui.rendered;renderPlay();}
+  function renderPlay(){var b=$('playBtn');b.setAttribute('aria-label',ui.playing?'Pause':'Play');
+    b.innerHTML=ui.playing?'<svg viewBox="0 0 12 12"><rect x="1.5" y="1" width="3" height="10"/><rect x="7.5" y="1" width="3" height="10"/></svg>':'<svg viewBox="0 0 12 12"><path d="M2 1 L11 6 L2 11 Z"/></svg>';}
+  var lastMusic='';
+  function updateClock(){playhead.style.left=(ui.t*ui.pps)+'px';$('tc').textContent=tc(ui.t);
+    var names=[];S.tracks.forEach(function(t){if(t.mute)return;t.items.forEach(function(it){if(ui.t>=it.start&&ui.t<it.start+it.dur)names.push(t.label+' '+SONGS[it.song].name);});});
+    var txt=names.length?'♪ '+names.join(' + '):'No music at the playhead';if(txt!==lastMusic){$('nowMusic').textContent=txt;lastMusic=txt;}}
+  function markSel(){each(lane.children,function(c){c.classList.toggle('sel',c.dataset.id===ui.sel&&!ui.selMusic);});
+    each(binList.querySelectorAll('.binitem[data-id]'),function(c){c.classList.toggle('sel',c.dataset.id===ui.sel&&!ui.selMusic);});}
+  function renderAll(){syncT();renderBin();renderTimeline();renderStage();renderInspector();renderBar();}
+
+  /* ---------- playback ---------- */
+  var last=0;
+  function tick(ts){if(!ui.playing)return;var dt=Math.min(0.1,(ts-last)/1000);last=ts;ui.t+=dt;var T=total();
+    if(ui.t>=T){ui.t=T-0.001;ui.playing=false;}
+    var o=clipAt(ui.t);if(o.id!==ui.sel){ui.sel=o.id;renderStage();if(!ui.selMusic)renderInspector();markSel();}
+    updateClock();if(ui.playing)requestAnimationFrame(tick);else renderPlay();}
+  $('playBtn').addEventListener('click',function(){ui.playing=!ui.playing;if(ui.playing){if(ui.t>=total()-0.05){ui.t=0;}last=performance.now();requestAnimationFrame(tick);}renderPlay();});
+  ruler.addEventListener('click',function(e){var r=ruler.getBoundingClientRect();ui.t=clamp((e.clientX-r.left)/ui.pps,0,total()-0.001);
+    var o=clipAt(ui.t);if(o.id!==ui.sel){ui.sel=o.id;renderStage();renderInspector();markSel();renderBin();}updateClock();});
+
+  /* ---------- bin ---------- */
+  $('binTabs').addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;ui.binTab=b.dataset.tab;renderBin();});
+  binList.addEventListener('click',function(e){var b=e.target.closest('.binitem');if(!b)return;
+    if(b.dataset.song){if(ui.locked)return;var sid=b.dataset.song,s=SONGS[sid];var t=trackById(ui.selTrack)||S.tracks[0];
+      push('add '+s.name);if(!t){t=addTrack();if(!t){ui.hist.pop();return;}}
+      var it={id:'i'+(S.n++),song:sid,start:snapT(ui.t).t,dur:s.len};t.items.push(it);resolve(t,it);
+      ui.selTrack=t.id;ui.selMusic=it.id;log('you','Added "'+s.name+'" to '+t.label+' at '+tc(it.start)+'.');renderAll();return;}
+    var id=b.dataset.id;ui.selMusic=null;
+    if(S.order.indexOf(id)>=0){seekClip(id);}
+    else{if(ui.locked)return;push('add '+META[id].name);S.order.push(id);S.clips[id].by='you';seekClip(id);log('you','Added "'+META[id].name+'" to the end of the timeline.');}
+    renderAll();});
+
+  /* ---------- video reorder ---------- */
+  var drag=null;
+  function moveTo(id,idx){var from=S.order.indexOf(id);if(from===idx)return false;var o=S.order.slice();o.splice(from,1);o.splice(idx,0,id);S.order=o;return true;}
+  lane.addEventListener('pointerdown',function(e){var card=e.target.closest('.card');if(!card||ui.locked||e.button>0)return;
+    drag={id:card.dataset.id,x0:e.clientX,card:card,moved:false,idx:null};try{card.setPointerCapture(e.pointerId);}catch(_){}});
+  lane.addEventListener('pointermove',function(e){if(!drag)return;var dx=e.clientX-drag.x0;
+    if(!drag.moved&&Math.abs(dx)>5){drag.moved=true;drag.card.classList.add('dragging');}
+    if(!drag.moved)return;drag.card.style.transform='translateX('+dx+'px)';
+    var lr=lane.getBoundingClientRect(),px=e.clientX-lr.left;
+    var others=Array.prototype.filter.call(lane.children,function(c){return c!==drag.card;});
+    var idx=others.filter(function(c){return c.offsetLeft+c.offsetWidth/2<px;}).length;drag.idx=idx;
+    var lastC=others[others.length-1];var mx=idx<others.length?others[idx].offsetLeft:(lastC?lastC.offsetLeft+lastC.offsetWidth:0);
+    marker.style.left=mx+'px';marker.hidden=false;});
+  function endDrag(cancel){if(!drag)return;var d=drag;drag=null;marker.hidden=true;d.card.style.transform='';d.card.classList.remove('dragging');
+    if(cancel)return;ui.selMusic=null;
+    if(d.moved){if(d.idx!=null){var before=JSON.stringify(S);if(moveTo(d.id,d.idx)){ui.hist.push({label:'move '+META[d.id].name,s:before});
+      log('you','Moved "'+META[d.id].name+'" to position '+(S.order.indexOf(d.id)+1)+' of '+S.order.length+'. Music stays where it is in time.');seekClip(d.id);}}}
+    else{seekClip(d.id);}
+    renderAll();}
+  lane.addEventListener('pointerup',function(){endDrag(false);});
+  lane.addEventListener('pointercancel',function(){endDrag(true);});
+  lane.addEventListener('keydown',function(e){var card=e.target.closest('.card');if(!card)return;var id=card.dataset.id;
+    if(e.key==='Enter'||e.key===' '){e.preventDefault();ui.selMusic=null;seekClip(id);renderAll();lane.querySelector('[data-id="'+id+'"]').focus();return;}
+    if(e.altKey&&(e.key==='ArrowLeft'||e.key==='ArrowRight')&&!ui.locked){e.preventDefault();var i=S.order.indexOf(id),n=clamp(i+(e.key==='ArrowLeft'?-1:1),0,S.order.length-1);
+      if(n!==i){push('move '+META[id].name);moveTo(id,n);seekClip(id);log('you','Moved "'+META[id].name+'" to position '+(n+1)+' of '+S.order.length+'.');renderAll();lane.querySelector('[data-id="'+id+'"]').focus();}}});
+  window.addEventListener('resize',function(){renderTimeline();});
+
+  /* ---------- music items ---------- */
+  var md=null;
+  mlanes.addEventListener('pointerdown',function(e){if(e.target.closest('.mx'))return;var el=e.target.closest('.mitem');
+    if(!el){var ln=e.target.closest('.mlane');if(ln){ui.selTrack=ln.dataset.track;renderTimeline();renderBin();}return;}
+    if(ui.locked||e.button>0)return;var f=findItem(el.dataset.item);if(!f)return;
+    md={el:el,id:el.dataset.item,from:f.t.id,target:f.t.id,start0:f.it.start,x0:e.clientX,y0:e.clientY,moved:false};try{el.setPointerCapture(e.pointerId);}catch(_){}});
+  mlanes.addEventListener('pointermove',function(e){if(!md)return;var dx=e.clientX-md.x0,dy=e.clientY-md.y0;
+    if(!md.moved&&Math.abs(dx)+Math.abs(dy)>5){md.moved=true;md.el.classList.add('dragging');}
+    if(!md.moved)return;md.el.style.transform='translate('+dx+'px,'+dy+'px)';
+    var tgt=md.target;each(mlanes.children,function(l){var r=l.getBoundingClientRect();if(e.clientY>=r.top&&e.clientY<r.bottom)tgt=l.dataset.track;});
+    md.target=tgt;each(mlanes.children,function(l){l.classList.toggle('drop',l.dataset.track===tgt&&tgt!==md.from);});});
+  function endMusic(e,cancel){if(!md)return;var d=md;md=null;d.el.style.transform='';d.el.classList.remove('dragging');each(mlanes.children,function(l){l.classList.remove('drop');});
+    if(cancel)return;var f=findItem(d.id);if(!f)return;
+    if(!d.moved){ui.selMusic=d.id;ui.selTrack=f.t.id;renderAll();return;}
+    var before=JSON.stringify(S),it=f.it,sn=snapT(d.start0+(e.clientX-d.x0)/ui.pps),tt=trackById(d.target)||f.t;
+    f.t.items.splice(f.t.items.indexOf(it),1);it.start=sn.t;tt.items.push(it);resolve(tt,it);
+    if(tt!==f.t||Math.abs(it.start-d.start0)>0.001){ui.hist.push({label:'move '+SONGS[it.song].name,s:before});
+      log('you','Moved "'+SONGS[it.song].name+'" '+(tt!==f.t?'to '+tt.label+' ':'')+'to start at '+tc(it.start)+(sn.cut&&Math.abs(it.start-sn.t)<0.001?', snapped to a cut':'')+'.');}
+    ui.selMusic=it.id;ui.selTrack=tt.id;renderAll();}
+  mlanes.addEventListener('pointerup',function(e){endMusic(e,false);});
+  mlanes.addEventListener('pointercancel',function(e){endMusic(e,true);});
+  function removeItem(iid){var f=findItem(iid);if(!f||ui.locked)return;push('remove '+SONGS[f.it.song].name);
+    f.t.items.splice(f.t.items.indexOf(f.it),1);if(ui.selMusic===iid)ui.selMusic=null;log('you','Removed "'+SONGS[f.it.song].name+'" from '+f.t.label+'.');renderAll();}
+  mlanes.addEventListener('click',function(e){var x=e.target.closest('.mx');if(x)removeItem(x.dataset.del);});
+  mlanes.addEventListener('keydown',function(e){var el=e.target.closest('.mitem');if(!el)return;var iid=el.dataset.item,f=findItem(iid);if(!f)return;
+    if(e.key==='Enter'||e.key===' '){e.preventDefault();ui.selMusic=iid;ui.selTrack=f.t.id;renderAll();focusItem(iid);}
+    else if(e.key==='Delete'||e.key==='Backspace'){e.preventDefault();removeItem(iid);}
+    else if(e.altKey&&(e.key==='ArrowLeft'||e.key==='ArrowRight')&&!ui.locked){e.preventDefault();push('nudge '+SONGS[f.it.song].name);
+      f.it.start=Math.max(0,f.it.start+(e.key==='ArrowLeft'?-0.5:0.5));resolve(f.t,f.it);ui.selMusic=iid;renderAll();focusItem(iid);}});
+  function focusItem(iid){var el=mlanes.querySelector('[data-item="'+iid+'"]');if(el)el.focus();}
+
+  /* ---------- track headers ---------- */
+  heads.addEventListener('click',function(e){var row=e.target.closest('.hrow');if(!row)return;var b=e.target.closest('button');
+    if(row.classList.contains('h-a')){if(b&&b.dataset.act==='amute'&&!ui.locked){push('mute clip audio');S.clipAudio.mute=!S.clipAudio.mute;log('you',(S.clipAudio.mute?'Muted':'Unmuted')+' clip audio.');renderAll();}return;}
+    if(!row.dataset.track)return;var t=trackById(row.dataset.track);if(!t)return;
+    if(!b){if(e.target.tagName!=='INPUT'){ui.selTrack=t.id;renderTimeline();renderBin();}return;}
+    if(ui.locked)return;var act=b.dataset.act;
+    if(act==='mute'){push('mute '+t.label);t.mute=!t.mute;log('you',(t.mute?'Muted ':'Unmuted ')+t.label+'.');}
+    else if(act==='duck'){push('duck '+t.label);t.duck=!t.duck;log('you',t.duck?'Turned on ducking for '+t.label+'. It drops 12 dB under speech.':'Turned off ducking for '+t.label+'.');}
+    else if(act==='remove'){push('remove '+t.label);S.tracks.splice(S.tracks.indexOf(t),1);if(ui.selTrack===t.id)ui.selTrack=S.tracks[0]?S.tracks[0].id:null;
+      if(ui.selMusic&&!findItem(ui.selMusic))ui.selMusic=null;log('you','Removed soundtrack '+t.label+(t.items.length?' and its '+t.items.length+' song'+(t.items.length>1?'s':''):'')+'. Undo brings it back.');}
+    ui.selTrack=ui.selTrack&&trackById(ui.selTrack)?ui.selTrack:(S.tracks[0]?S.tracks[0].id:null);renderAll();});
+  heads.addEventListener('input',function(e){var k=e.target.dataset.vol;if(!k)return;if(ui.locked){return;}
+    if(ui.volBefore===null)ui.volBefore=JSON.stringify(S);var v=e.target.value/100;
+    if(k==='a1')S.clipAudio.vol=v;else{var t=trackById(k);if(t)t.vol=v;}
+    renderAudioLanes();if(ui.selMusic)renderInspector();});
+  heads.addEventListener('change',function(e){var k=e.target.dataset.vol;if(!k||ui.volBefore===null)return;
+    var label=k==='a1'?'clip audio':trackById(k).label;ui.hist.push({label:'volume '+label,s:ui.volBefore});ui.volBefore=null;
+    log('you','Set '+label+' volume to '+e.target.value+'%.');renderBar();});
+  $('addTrack').addEventListener('click',function(){if(ui.locked||S.tracks.length>=4)return;push('add soundtrack');var t=addTrack();
+    ui.selTrack=t.id;ui.binTab='music';log('you','Added soundtrack '+t.label+'. Pick a song in the Music tab to put on it.');renderAll();});
+
+  /* ---------- frame (crop) ---------- */
+  var cd=null;
+  function frac(e,r){return {x:clamp((e.clientX-r.left)/r.width,0,1),y:clamp((e.clientY-r.top)/r.height,0,1)};}
+  function resize(c0,h,p){var east=h.indexOf('e')>=0,south=h.indexOf('s')>=0;
+    var ax=east?c0.x:c0.x+c0.w,ay=south?c0.y:c0.y+c0.h,dx=east?1:-1;
+    var maxW=east?1-ax:ax,maxH=south?1-ay:ay,k=16/(9*ratio());
+    var w=clamp((p.x-ax)*dx,0.1,maxW),hh=w*k;if(hh>maxH){hh=maxH;w=hh/k;}
+    return {x:east?ax:ax-w,y:south?ay:ay-hh,w:w,h:hh};}
+  cropEl.addEventListener('pointerdown',function(e){if(ui.locked)return;e.preventDefault();var h=e.target.dataset?e.target.dataset.h:null;
+    if(ui.selMusic){ui.selMusic=null;renderInspector();markSel();}
+    cd={mode:h?'resize':'move',h:h,r:stage.getBoundingClientRect(),c0:Object.assign({},S.clips[ui.sel].crop),before:JSON.stringify(S),id:ui.sel};
+    cd.p0=frac(e,cd.r);try{cropEl.setPointerCapture(e.pointerId);}catch(_){}});
+  cropEl.addEventListener('pointermove',function(e){if(!cd)return;var p=frac(e,cd.r),c0=cd.c0,n;
+    if(cd.mode==='move'){n={x:clamp(c0.x+p.x-cd.p0.x,0,1-c0.w),y:clamp(c0.y+p.y-cd.p0.y,0,1-c0.h),w:c0.w,h:c0.h};}else{n=resize(c0,cd.h,p);}
+    S.clips[cd.id].crop=n;renderStage();renderInspector();});
+  function endCrop(cancel){if(!cd)return;var d=cd;cd=null;var c=S.clips[d.id].crop,c0=d.c0;
+    var changed=Math.abs(c.x-c0.x)+Math.abs(c.y-c0.y)+Math.abs(c.w-c0.w)>0.002;
+    if(cancel||!changed){S.clips[d.id].crop=c0;renderStage();renderInspector();return;}
+    ui.hist.push({label:'reframe '+META[d.id].name,s:d.before});S.clips[d.id].by='you';
+    log('you',(d.mode==='move'?'Moved the frame on "':'Resized the frame on "')+META[d.id].name+'". Claude will leave it alone.');renderAll();}
+  cropEl.addEventListener('pointerup',function(){endCrop(false);});
+  cropEl.addEventListener('pointercancel',function(){endCrop(true);});
+
+  $('fmtSeg').addEventListener('click',function(e){var b=e.target.closest('button');if(!b||ui.locked||b.dataset.f===S.format)return;
+    push('format '+S.format);S.format=b.dataset.f;Object.keys(META).forEach(function(id){S.clips[id].crop=fitCrop(S.clips[id].crop);});
+    log('you','Switched the sequence to '+S.format+'. Every clip got the largest '+S.format+' frame around its old centre.');renderAll();});
+  $('viewSeg').addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;ui.view=b.dataset.view;renderStage();renderBar();});
+  $('insp').addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;var act=b.dataset.act;
+    if(act==='mdel'){removeItem(ui.selMusic);return;}
+    if(act==='mjump'){var f=findItem(ui.selMusic);if(!f)return;ui.t=clamp(f.it.start,0,total()-0.001);ui.sel=clipAt(ui.t).id;renderStage();markSel();updateClock();return;}
+    var id=ui.sel,m=META[id];
+    if(act==='reset'){if(ui.locked)return;push('reset '+m.name);S.clips[id].crop=fitCrop({x:0,y:0,w:1,h:1});S.clips[id].by='you';log('you','Reset the frame on "'+m.name+'".');renderAll();}
+    if(act==='check'){log('app','Pulled one full-res still of "'+m.name+'" at '+tc(ui.t)+' from the '+m.res+' original.');}});
+
+  /* ---------- toolbar ---------- */
+  $('undoBtn').addEventListener('click',function(){var h=ui.hist.pop();if(!h||ui.locked)return;S=JSON.parse(h.s);
+    if(ui.selTrack&&!trackById(ui.selTrack))ui.selTrack=S.tracks[0]?S.tracks[0].id:null;log('you','Undid: '+h.label+'.');renderAll();});
+  $('renderBtn').addEventListener('click',function(){var ex=EXPORT[S.format],live=S.tracks.filter(function(t){return !t.mute&&t.items.length;}).length;ui.rendered=true;
+    log('you','Queued the final render: '+S.order.length+' clips from the original files at '+ex[0]+' × '+ex[1]+', H.265, mixed with clip audio and '+live+' soundtrack'+(live===1?'':'s')+'. It runs when the laptop is idle.');renderBar();});
+
+  /* ---------- sample Claude pass ---------- */
+  function wait(ms){return new Promise(function(r){setTimeout(r,ms);});}
+  var steps=[
+    function(){var c=S.clips.c2;if(S.order.indexOf('c2')<0)return;var nd=Math.max(3,Math.round((c.dur-1.8)*10)/10);
+      if(nd<c.dur){push('Claude trim');var cut=(c.dur-nd).toFixed(1);c.dur=nd;flash('c2');log('claude','Trimmed '+cut+'s of dead air from the end of "Walking to the boat", found in the silence map.');}
+      else log('claude','"Walking to the boat" is already as tight as it can go.');},
+    function(){if(S.order[0]!=='c5'&&S.order.indexOf('c5')>=0){push('Claude move');moveTo('c5',0);flash('c5');log('claude','Moved "Drone pull-back" to open the sequence. It is the clearest establishing shot.');}
+      else log('claude','Kept "Drone pull-back" as the opening shot.');},
+    function(){var c=S.clips.c3;if(S.order.indexOf('c3')<0)return;
+      if(c.by==='you'){log('claude','Left the frame on "Rope close-up" alone, because you set it by hand.');return;}
+      push('Claude reframe');var k=16/(9*ratio()),w=0.6,h=w*k;if(h>1){h=1;w=1/k;}
+      c.crop={x:clamp(0.46-w/2,0,1-w),y:clamp(0.6-h/2,0,1-h),w:w,h:h};c.by='claude';flash('c3');
+      log('claude','Punched in on "Rope close-up" so the knot fills the frame. The 4K source will be upscaled, so it is worth checking a full-res frame.');},
+    function(){var t=null;S.tracks.forEach(function(x){if(!t&&x.items.some(function(it){return it.song==='s1';}))t=x;});
+      if(!t){log('claude','No soundtrack carries "Low Tide", so there is nothing to duck.');return;}
+      if(!t.duck){push('Claude ducking');t.duck=true;log('claude','Turned on ducking for '+t.label+'. "Low Tide" drops 12 dB while someone is speaking.');}
+      else log('claude','Ducking on '+t.label+' is already on.');},
+    function(){var f=null;S.tracks.forEach(function(t){t.items.forEach(function(it){if(!f&&it.song==='s3')f={t:t,it:it};});});
+      var o=starts().filter(function(o){return o.id==='c2';})[0];if(!f||!o)return;
+      if(Math.abs(f.it.start-o.start)<0.01){log('claude','"Rope and Sail" already starts on the cut into "Walking to the boat".');return;}
+      push('Claude music');f.it.start=Math.round(o.start*100)/100;resolve(f.t,f.it);flash(f.it.id);
+      log('claude','The new order shifted the cuts, so I moved "Rope and Sail" on '+f.t.label+' to start on the cut into "Walking to the boat" at '+tc(f.it.start)+'.');}
+  ];
+  $('claudeBtn').addEventListener('click',function(){if(ui.locked)return;ui.locked=true;ui.playing=false;renderAll();
+    log('claude','Reading the timeline and your recent changes before editing.');
+    var p=Promise.resolve();steps.forEach(function(s){p=p.then(function(){return wait(900);}).then(function(){s();renderAll();});});
+    p.then(function(){return wait(500);}).then(function(){ui.locked=false;log('claude','Done. The timeline is unlocked.');renderAll();});});
+
+  /* ---------- seed ---------- */
+  log('app','Built 960 × 540 proxies for 7 clips and waveforms for 4 songs. Originals stay untouched until export. (sample)','09:12');
+  log('app','Analysis ready: transcripts, scene cuts, contact sheets and beat markers. (sample)','09:31');
+  log('claude','Built a first cut of 5 clips, 57.2s, from the transcript and shot list. (sample)','09:33');
+  log('claude','Put "Low Tide" on M1 under the whole cut and "Rope and Sail" on M2 from the cut into "Walking to the boat". (sample)','09:34');
+  log('claude','Punched in on "Interview on deck" to keep the speaker centred. (sample)','09:35');
+  renderAll();
+})();
+</script>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<script>
+  if (window.mermaid) {
+    var dark = !window.matchMedia || !window.matchMedia('(prefers-color-scheme: light)').matches;
+    mermaid.initialize({ startOnLoad: true, theme: dark ? 'dark' : 'default' });
+  }
+</script>
+</html>

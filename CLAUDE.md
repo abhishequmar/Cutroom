@@ -1,0 +1,75 @@
+# Cutroom
+
+A video editor that Claude Code drives. Claude edits a timeline through MCP tools; the user watches every edit land live in a browser dashboard, and can reorder, trim, reframe and mix music by hand. Built for a low-spec Windows laptop (i5-10210U, Intel UHD 620, 8 GB RAM).
+
+- Full build plan and milestones: `docs/plan.md`
+- Product blueprint with an interactive UI mockup: `docs/blueprint.html`
+
+## Architecture rules (do not break these)
+
+- **The FastAPI server is the only writer of `timeline.json`.** The dashboard and the MCP server send it commands. `cutroom_mcp` is a thin HTTP client; it never touches project files.
+- Every command is validated (Pydantic), applied, saved as a new version, and broadcast over the WebSocket with an activity entry naming who made it (`you`, `claude`, `app`).
+- Commands address clips and songs **by ID, never by position**.
+- **Crops are fractions** of the frame (`x, y, w, h` in 0–1), so they apply equally to the 960×540 proxy and the original.
+- **Music is placed by time** on soundtracks, not attached to clips. No overlaps on one soundtrack; up to 4 soundtracks.
+- Anything with `setBy: "you"` is left alone by Claude unless the user asks.
+- The preview only ever plays proxies. Originals are read only by FFmpeg for stills and the final export.
+- One background job at a time, at below-normal priority.
+
+## Security (local server with file access)
+
+- Bind to `127.0.0.1` only.
+- Every `/api` request and WebSocket must pass the Host check, the Origin check (if an Origin is sent) and the session token. See `server/cutroom/security.py`.
+- The token is generated at each start and written to `.runtime/token`. The browser gets it in the URL fragment (`#token=…`), never in a query string. HTTP sends it as `X-Cutroom-Token`; the WebSocket sends it as the second subprotocol (`["cutroom", token]`).
+
+## Layout
+
+```
+start.bat            build dashboard if needed, start server, open browser
+server/              Python 3.12 via uv (pinned in server/.python-version)
+  cutroom/           FastAPI app: config, security, app, (later) models, store, commands, jobs, media/
+  tests/             pytest
+web/                 Svelte 5 + Vite 5 + TypeScript dashboard
+  src/lib/api.ts     token handling + fetch wrapper
+projects/<name>/     user projects (gitignored)
+docs/                plan and blueprint
+```
+
+## Commands
+
+```bash
+# run everything (builds web/dist on first run; `start.bat rebuild` forces a rebuild)
+start.bat
+
+# server only
+uv run --project server cutroom            # add --open to launch the browser
+uv run --project server pytest
+
+# dashboard dev server with hot reload (proxies /api to the running server on :8765)
+cd web && npm run dev
+cd web && npm run check                    # svelte-check type checking
+cd web && npm run build
+```
+
+## Conventions
+
+- Python: type hints everywhere, small modules, pure functions where possible so they are testable without FFmpeg.
+- Svelte 5 runes (`$state`, `$derived`, `$props`). Colours as CSS custom properties, dark-first with a light theme.
+- Keep the dashboard light: one decoding video element at a time (two only for gapless cuts), thumbnails and pre-drawn waveforms elsewhere.
+- User-facing copy: plain, active voice, names things the way an editor would.
+
+## Milestone status
+
+- [x] M1 Setup: repo, uv project, Vite app, start.bat, security token
+- [ ] M2 Timeline model and store
+- [ ] M3 Commands and live updates
+- [ ] M4 Import and proxies
+- [ ] M5 Analysis
+- [ ] M6 MCP server
+- [ ] M7 Dashboard shell and media bin
+- [ ] M8 Player
+- [ ] M9 Video timeline with reorder and trimming
+- [ ] M10 Frame box
+- [ ] M11 Soundtracks
+- [ ] M12 Export
+- [ ] M13 Hardening
