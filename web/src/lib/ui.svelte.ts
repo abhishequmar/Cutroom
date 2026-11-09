@@ -9,6 +9,8 @@ class Ui {
   /** The clip or song picked on the timeline. Reported to the server so Claude can read it with get_selection. */
   clip = $state<string | null>(null);
   song = $state<string | null>(null);
+  /** The soundtrack songs from the bin are placed on. */
+  track = $state<string | null>(null);
   importing = $state(false);
 
   pickClip(id: string, source: string): void {
@@ -17,10 +19,11 @@ class Ui {
     this.selected = source;
   }
 
-  pickSong(id: string, source: string): void {
+  pickSong(id: string, source: string, track?: string): void {
     this.song = id;
     this.clip = null;
     this.selected = source;
+    if (track) this.track = track;
   }
 }
 

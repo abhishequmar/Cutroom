@@ -2,6 +2,7 @@
   import { tick, untrack } from "svelte";
   import { api } from "../lib/api";
   import { claude } from "../lib/claude.svelte";
+  import { desk } from "../lib/desk.svelte";
   import {
     dropIndex,
     dropPoint,
@@ -20,11 +21,15 @@
   } from "../lib/edit";
   import { musicEnd, precise, secs } from "../lib/format";
   import { live } from "../lib/live.svelte";
-  import { cachedMarks, loadMarks } from "../lib/marks";
+  import { cachedMarks, loadMarks, marks } from "../lib/marks.svelte";
+  import { barsOnTimeline, MAX_SOUNDTRACKS, nextId } from "../lib/music";
   import { player } from "../lib/player/player.svelte";
   import { indexAt, segments } from "../lib/player/segments";
   import type { Clip } from "../lib/types";
   import { ui } from "../lib/ui.svelte";
+  import MusicLanes from "./MusicLanes.svelte";
+  import TrackHeads from "./TrackHeads.svelte";
+  import Wave from "./Wave.svelte";
 
   const COLORS = ["--m1", "--m2", "--m3", "--m4"];
   /** Shortest clip a trim can leave, seconds. */
@@ -101,7 +106,7 @@
   const step = $derived(tickStep(pps));
   const ticks = $derived(Array.from({ length: Math.floor(innerSpan / step) + 1 }, (_, i) => i * step));
 
-  const tracks = $derived(t?.audio.soundtracks ?? []);
+  const tracks = $derived(desk.audio?.soundtracks ?? []);
   const name = (source: string) => live.media[source]?.name ?? source;
   const countLine = $derived(
     t
@@ -131,6 +136,8 @@
     untrack(() => {
       ui.clip = null;
       ui.song = null;
+      ui.track = null;
+      desk.reset();
       zoom = 1;
       fitSpan = 0;
       drag = null;
@@ -272,9 +279,13 @@
     const duration = live.media[c.source]?.info?.duration ?? null;
     const start = starts[i];
     const music = t.audio.soundtracks.flatMap((tr) => tr.items.flatMap((it) => [it.start, it.start + it.out - it.in]));
+    // Bars of songs you can hear, so a cut can land on the beat.
+    const bars = t.audio.soundtracks
+      .filter((tr) => !tr.mute)
+      .flatMap((tr) => tr.items.flatMap((it) => barsOnTimeline(it, marks.get(project, it.source)?.bars ?? [])));
     const playhead = player.time;
-    const pointsFor = (marks: SourceMarks | null) => snapPoints(c, start, duration, marks, playhead, music);
-    const marks = cachedMarks(project, c.source);
+    const pointsFor = (m: SourceMarks | null) => snapPoints(c, start, duration, m, playhead, music, bars);
+    const known = cachedMarks(project, c.source);
     drag = {
       kind: "trim",
       id: c.id,
@@ -283,12 +294,12 @@
       clip: { ...c },
       start,
       limits: { duration, minLength: MIN_LENGTH, fps: t.format.fps, tolerance: SNAP_PX / pps },
-      points: pointsFor(marks),
+      points: pointsFor(known),
       result: { in: c.in, out: c.out, snap: null, limited: false },
       pps,
     };
     ui.pickClip(c.id, c.source);
-    if (!marks) {
+    if (!known) {
       void loadMarks(project, c.source).then((m) => {
         if (m && drag?.kind === "trim" && drag.id === c.id) drag.points = pointsFor(m);
       });
@@ -360,6 +371,18 @@
     if (edge === "in") player.seek(s.start);
   }
 
+  // Soundtracks
+
+  const audioEditable = $derived(editable && desk.editable);
+
+  function addSoundtrack() {
+    if (!t || !audioEditable || tracks.length >= MAX_SOUNDTRACKS) return;
+    const id = nextId(t, "m");
+    const fresh = { id, volume: 0.8, mute: false, duck: { on: false, amountDb: -12 }, items: [], setBy: "you" as const };
+    void desk.send([{ type: "add_soundtrack" }], { ...desk.audio!, soundtracks: [...tracks, fresh] });
+    ui.track = id;
+  }
+
   // What to draw for the drag in progress.
   const moving = $derived(drag?.kind === "move" && drag.idx !== null ? drag : null);
   const marker = $derived(moving && t ? dropPoint(t.sequence, moving.id, moving.idx!) : null);
@@ -378,6 +401,13 @@
       <div class="lockmsg" role="status">Claude is editing. The timeline unlocks when it finishes.</div>
     {/if}
     {#if t}
+      <button
+        class="btn sm addtrack"
+        type="button"
+        disabled={!audioEditable || tracks.length >= MAX_SOUNDTRACKS}
+        title={tracks.length >= MAX_SOUNDTRACKS ? "Four soundtracks is the most a timeline can have" : "Add a music track"}
+        onclick={addSoundtrack}>+ Add soundtrack</button
+      >
       <div class="zoom" role="group" aria-label="Zoom">
         <button class="btn sm" type="button" aria-label="Zoom out" disabled={zoom <= 1} onclick={() => zoomTo(zoom / 1.6)}>−</button>
         <button class="btn sm" type="button" disabled={zoom <= 1 && fitSpan <= span} onclick={() => zoomTo(1)}>Fit</button>
@@ -395,18 +425,7 @@
       <div class="heads">
         <div class="hrow h-ruler"></div>
         <div class="hrow h-v"><span class="tname"><b>V1</b>Video</span></div>
-        <div class="hrow h-a" style="--tc: var(--audio)">
-          <span class="tname"><b>A1</b>Clip audio</span>
-          <span class="mix">{t.audio.clipAudio.mute ? "Muted" : `${Math.round(t.audio.clipAudio.volume * 100)}%`}</span>
-        </div>
-        {#each tracks as tr, n (tr.id)}
-          <div class="hrow h-m" style="--tc: var({COLORS[n % 4]})">
-            <span class="tname"><i class="sw"></i><b>{tr.id.toUpperCase()}</b>Music</span>
-            <span class="mix">
-              {tr.mute ? "Muted" : `${Math.round(tr.volume * 100)}%`}{tr.duck.on ? ` · duck ${tr.duck.amountDb} dB` : ""}
-            </span>
-          </div>
-        {/each}
+        <TrackHeads colors={COLORS} />
       </div>
 
       <div class="tlscroll" bind:clientWidth={width} bind:this={scroller}>
@@ -502,37 +521,25 @@
             {/each}
           </div>
 
-          <div class="alane" class:muted={t.audio.clipAudio.mute}>
+          <div class="alane" class:muted={desk.audio?.clipAudio.mute}>
             {#each seq as c (c.id)}
-              <div class="ablk" style="width: {(c.out - c.in) * pps}px">
-                <div class:speech={c.speech}>{c.speech ? "Speech" : ""}</div>
+              {@const w = (c.out - c.in) * pps}
+              <div class="ablk" style="width: {w}px">
+                <div class:speech={c.speech}>
+                  <Wave
+                    url={live.media[c.source]?.files.peaks}
+                    count={Math.min(300, w / 3)}
+                    from={c.in}
+                    to={c.out}
+                    scale={desk.audio?.clipAudio.volume ?? 1}
+                  />
+                  {#if c.speech}<span class="speechtag">Speech</span>{/if}
+                </div>
               </div>
             {/each}
           </div>
 
-          {#each tracks as tr, n (tr.id)}
-            <div class="mlane" class:muted={tr.mute} style="--tc: var({COLORS[n % 4]})">
-              {#if tr.items.length === 0}<span class="mempty">Empty soundtrack</span>{/if}
-              {#each tr.items as it (it.id)}
-                {@const end = it.start + it.out - it.in}
-                <button
-                  type="button"
-                  class="mitem"
-                  class:sel={ui.song === it.id}
-                  class:flash={claude.flash.has(it.id)}
-                  style="left: {it.start * pps}px; width: {(it.out - it.in) * pps}px"
-                  title="{it.id} · {name(it.source)} · {secs(it.start)}–{secs(end)}"
-                  onclick={() => ui.pickSong(it.id, it.source)}
-                >
-                  {#if end > total + 0.01}
-                    <span class="past" style="left: {(Math.max(total, it.start) - it.start) * pps}px"></span>
-                  {/if}
-                  <span class="mname">{name(it.source)}</span>
-                  <span class="mmeta">{it.id} · {secs(it.out - it.in)}</span>
-                </button>
-              {/each}
-            </div>
-          {/each}
+          <MusicLanes {pps} {seq} videoEnd={total} editable={audioEditable} colors={COLORS} />
 
           {#if marker !== null}
             <div class="dropmark" style="left: {marker * pps}px"></div>
@@ -554,9 +561,11 @@
       </div>
     </div>
     <p class="hint">
-      Drag a clip to reorder it, or drag its edges to trim; edges snap to the playhead, scene changes, speech and
-      songs (hold Shift for a free trim). Q and W trim the clip under the playhead to it; Alt + ← → moves a picked clip,
-      Delete removes it. Ctrl + scroll zooms. Space plays, ← → step a frame, ↑ ↓ jump between cuts.
+      Drag a clip to reorder it, or drag its edges to trim; edges snap to the playhead, scene changes, speech, songs and
+      bars (hold Shift for a free trim). Q and W trim the clip under the playhead to it; Alt + ← → moves a picked clip,
+      Delete removes it. Drag a song sideways to move it in time, up or down onto another soundtrack, or by its edges to
+      trim it; Alt + arrows nudge it. M mutes a track, Duck lowers it under speech, the slider sets its volume. Striped
+      red is music past the end of the video. Ctrl + scroll zooms. Space plays, ← → step a frame, ↑ ↓ jump between cuts.
     </p>
   {/if}
 </section>
@@ -601,8 +610,10 @@
       opacity: 0.3;
     }
   }
-  .zoom {
+  .addtrack {
     margin-left: auto;
+  }
+  .zoom {
     display: flex;
     gap: 4px;
   }
@@ -645,15 +656,6 @@
   .h-v {
     height: 78px;
   }
-  .h-a {
-    height: 44px;
-  }
-  .h-m {
-    height: 52px;
-  }
-  .h-m:last-child {
-    border-bottom: 0;
-  }
   .tname {
     display: flex;
     align-items: center;
@@ -665,20 +667,6 @@
   .tname b {
     font: 600 0.66rem var(--mono);
     color: var(--muted);
-  }
-  .sw {
-    width: 8px;
-    height: 8px;
-    border-radius: 2px;
-    background: var(--tc);
-    flex: none;
-  }
-  .mix {
-    font: 0.64rem var(--mono);
-    color: var(--muted);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
   .tlscroll {
     overflow-x: auto;
@@ -737,8 +725,7 @@
     text-align: left;
     touch-action: none;
   }
-  .tl.locked .cbody,
-  .tl.locked .mitem {
+  .tl.locked .cbody {
     cursor: not-allowed;
   }
   .card.dragging {
@@ -823,8 +810,7 @@
     outline: 2px solid var(--you);
     outline-offset: -2px;
   }
-  .card.flash .cin,
-  .mitem.flash {
+  .card.flash .cin {
     animation: flash 1.8s ease-out;
   }
   @keyframes flash {
@@ -898,6 +884,7 @@
     padding: 0 1px;
   }
   .ablk > div {
+    position: relative;
     height: 100%;
     border-radius: 4px;
     color: var(--audio);
@@ -907,70 +894,15 @@
     overflow: hidden;
     white-space: nowrap;
   }
+  .speechtag {
+    position: relative;
+    z-index: 1;
+  }
   .ablk > div.speech {
     background: color-mix(in srgb, var(--audio) 28%, transparent);
   }
   .muted {
     opacity: 0.38;
-  }
-  .mlane {
-    position: relative;
-    height: 52px;
-    border-bottom: 1px solid var(--line);
-  }
-  .mlane:last-of-type {
-    border-bottom: 0;
-  }
-  .mitem {
-    position: absolute;
-    top: 5px;
-    bottom: 5px;
-    border-radius: 4px;
-    overflow: hidden;
-    cursor: pointer;
-    padding: 0;
-    text-align: left;
-    color: var(--tc);
-    background: color-mix(in srgb, var(--tc) 18%, var(--panel));
-    border: 1px solid color-mix(in srgb, var(--tc) 55%, transparent);
-  }
-  .mitem.sel {
-    outline: 2px solid var(--playhead);
-    outline-offset: -2px;
-  }
-  .mname {
-    position: absolute;
-    left: 6px;
-    top: 2px;
-    right: 6px;
-    z-index: 1;
-    font-size: 0.7rem;
-    font-weight: 600;
-    color: var(--fg);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .mmeta {
-    position: absolute;
-    left: 6px;
-    bottom: 1px;
-    z-index: 1;
-    font: 0.58rem var(--mono);
-    color: var(--muted);
-    white-space: nowrap;
-  }
-  .past {
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    right: 0;
-    pointer-events: none;
-    background: repeating-linear-gradient(
-      45deg,
-      color-mix(in srgb, var(--warn) 32%, transparent) 0 3px,
-      transparent 3px 7px
-    );
   }
   .mempty {
     position: absolute;

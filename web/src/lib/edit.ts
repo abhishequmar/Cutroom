@@ -65,7 +65,7 @@ export function moveCommand(list: readonly { id: string }[], id: string, idx: nu
 
 // Trim
 
-export type SnapKind = "playhead" | "scene" | "speech" | "source" | "music";
+export type SnapKind = "playhead" | "scene" | "speech" | "source" | "music" | "bar";
 
 export interface SnapPoint {
   /** Seconds inside the source. */
@@ -145,8 +145,8 @@ export interface SourceMarks {
 
 /**
  * Points an edge of `clip` can snap to, in source seconds: the ends of the source, scene
- * changes and the edges of speech, plus the playhead and the edges of songs, mapped
- * through where the clip starts on the timeline (`start`).
+ * changes and the edges of speech, plus the playhead, the edges of songs and the bars
+ * of songs (all timeline seconds), mapped through where the clip starts on the timeline (`start`).
  */
 export function snapPoints(
   clip: Pick<Clip, "in" | "out">,
@@ -155,6 +155,7 @@ export function snapPoints(
   marks: SourceMarks | null,
   playhead: number | null,
   music: readonly number[] = [],
+  bars: readonly number[] = [],
 ): SnapPoint[] {
   const pts: SnapPoint[] = [{ at: 0, kind: "source" }];
   if (duration !== null) pts.push({ at: duration, kind: "source" });
@@ -163,6 +164,7 @@ export function snapPoints(
   const toSource = (t: number) => clip.in + (t - start);
   if (playhead !== null) pts.push({ at: toSource(playhead), kind: "playhead" });
   for (const t of music) pts.push({ at: toSource(t), kind: "music" });
+  for (const t of bars) pts.push({ at: toSource(t), kind: "bar" });
   return pts.filter((p) => p.at >= 0 && (duration === null || p.at <= duration + 1e-6));
 }
 
@@ -172,6 +174,7 @@ export const SNAP_NAMES: Record<SnapKind, string> = {
   speech: "Speech edge",
   source: "End of the shot",
   music: "Song edge",
+  bar: "Bar",
 };
 
 /** The `trim_clip` command for a trim, or null when nothing changed. */

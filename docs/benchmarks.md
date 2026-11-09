@@ -69,3 +69,27 @@ Measured 2026-11-09 in Microsoft Edge (headless, driven by Playwright) on this l
 | Drift, mean / max | 11 / 50 ms | 11 / 71 ms |
 
 A frame lasts 33.4 ms, so 34 ms is a clean cut and 67 ms is one repeated frame. Before the standby started early (preroll), every cut held one or two frames (67–83 ms); before that, a bundler bug skipped the standby's seek and every cut needed a hard seek (500 ms off).
+
+## Preview mix (M11)
+
+Checked in Edge (headless, real dashboard, `?debug` stats sampled every 0.25 s) on a 28 s cut of three clips. The middle
+clip is a test pattern with synthesized speech (Whisper found 2.74–4.16 and 4.93–6.93 s, so 10.74–14.93 s on the
+timeline once the 0.77 s gap is bridged). M1: a 40 s click bed with ducking at −12 dB, volume 0.8. M2: a drone at 0.5.
+
+| Step | M1 gain | M2 gain |
+|---|---|---|
+| Before speech (9–10.4 s) | 0.80 | 0.50 |
+| Dipping (10.66 s) | 0.35 | 0.50 |
+| Under speech (10.94–14.66 s) | 0.201 (0.8 × −12 dB) | 0.50 |
+| Recovering (15.2, 15.46 s) | 0.37, 0.68 | 0.50 |
+| Dragging M2's slider to 20 % (not yet sent) | 0.80 | 0.20 |
+| You mute M2 | 0.80 | 0 |
+| Claude sets M1 to 40 % over the API | 0.40 | 0 |
+| Back in speech | 0.10 | 0 |
+| You turn M1's ducking off | 0.40 | 0 |
+| Ducking on, then you mute clip audio | 0.10 → 0.40 | 0 |
+| Last 2 s of the video (M1 runs past the end) | 0.40 → 0.018 → 0 at 28 s | |
+
+Every change was heard on the next sample. Playing songs stayed within 16 ms of the master clock (one 10 s
+re-cue after a seek, corrected on the next frame). Drags by pointer: move snapped to the 6 s cut, a drop onto an
+occupied soundtrack was refused, start and end trims and Alt + → landed as single versions.

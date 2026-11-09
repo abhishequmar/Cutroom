@@ -324,3 +324,15 @@ def test_refit_clamps_inside_the_shot() -> None:
     assert refit((3840, 2160), {"x": 0, "y": 0, "w": 1, "h": 1}, (3840, 2160), (2160, 2160)) == {
         "x": 0.2188, "y": 0.0, "w": 0.5625, "h": 1.0,
     }  # fmt: skip
+
+
+def test_trimming_the_start_of_a_song_moves_it_as_one_edit() -> None:
+    # The dashboard trims a song's start edge with trim_music + move_music in one request.
+    t = timeline()
+    run_all(t, [parse({"type": "trim_music", "item": "i1", "in": 4}), parse({"type": "move_music", "item": "i1", "start": 4})], "you")
+    _, item = t.music_item("i1")
+    assert (item.start, item.in_, item.out, item.end) == (4, 4, 10, 10)
+    # Growing back to the left: move first, then trim.
+    run_all(t, [parse({"type": "move_music", "item": "i1", "start": 1}), parse({"type": "trim_music", "item": "i1", "in": 1})], "you")
+    _, item = t.music_item("i1")
+    assert (item.start, item.in_, item.end) == (1, 1, 10)

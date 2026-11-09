@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
   import { claude } from "../lib/claude.svelte";
+  import { desk } from "../lib/desk.svelte";
+  import { itemEnd } from "../lib/mix";
   import { live } from "../lib/live.svelte";
   import { ui } from "../lib/ui.svelte";
   import { displaySize, timecode } from "../lib/format";
@@ -79,8 +81,20 @@
     untrack(() => player.sync());
   });
   $effect(() => {
-    void live.timeline?.audio.clipAudio;
+    void desk.audio?.clipAudio;
     untrack(() => player.applyMix());
+  });
+
+  /** Songs under the playhead, for the transport line. */
+  const music = $derived.by(() => {
+    const t = player.time;
+    const names: string[] = [];
+    for (const tr of desk.audio?.soundtracks ?? []) {
+      if (tr.mute) continue;
+      const it = tr.items.find((i) => t >= i.start && t < itemEnd(i));
+      if (it) names.push(`${tr.id.toUpperCase()} ${live.media[it.source]?.name ?? it.source}`);
+    }
+    return names.join(" · ");
   });
 
   function jumpCut(dir: -1 | 1) {
@@ -218,8 +232,11 @@
     <span class="tc" aria-label="Playhead">{timecode(player.time, fps)}</span><span class="tc dim">/</span><span class="tc dim"
       >{timecode(end, fps)}</span
     >
-    <span class="now">
-      {#if current}{current.id} · {currentMedia?.name ?? current.source}{/if}
+    <span class="nowinfo">
+      <span class="now">
+        {#if current}{current.id} · {currentMedia?.name ?? current.source}{/if}
+      </span>
+      {#if music}<span class="nowmusic" title={music}>♪ {music}</span>{/if}
     </span>
   </div>
 </section>
@@ -386,13 +403,23 @@
     color: var(--muted);
     font-weight: 400;
   }
-  .now {
+  .nowinfo {
     margin-left: auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+  }
+  .now,
+  .nowmusic {
     font-size: 0.8rem;
     color: var(--muted);
-    min-width: 0;
+    max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .nowmusic {
+    font: 0.7rem var(--mono);
   }
 </style>

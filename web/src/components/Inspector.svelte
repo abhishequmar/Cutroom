@@ -7,6 +7,9 @@
   import { frameBox } from "../lib/framebox.svelte";
   import { player } from "../lib/player/player.svelte";
   import { segments } from "../lib/player/segments";
+  import { desk } from "../lib/desk.svelte";
+  import { MAX_SOUNDTRACKS, placeCommands } from "../lib/music";
+  import SongPanel from "./SongPanel.svelte";
 
   const item = $derived(ui.selected ? live.media[ui.selected] : undefined);
   const info = $derived(item?.info ?? null);
@@ -54,6 +57,35 @@
     }
   });
 
+  // The song picked on the timeline, and its soundtrack.
+  const song = $derived.by(() => {
+    if (!ui.song) return null;
+    for (const track of desk.audio?.soundtracks ?? []) {
+      const it = track.items.find((i) => i.id === ui.song);
+      if (it) return { track, item: it };
+    }
+    return null;
+  });
+
+  // Where "Place at playhead" puts a song: the picked soundtrack, else the first, else a new one.
+  const placeTrack = $derived.by(() => {
+    const tracks = desk.audio?.soundtracks ?? [];
+    return tracks.find((tr) => tr.id === ui.track) ?? tracks[0] ?? null;
+  });
+  const canPlace = $derived(
+    !!info && desk.editable && !live.busy && (!!placeTrack || (desk.audio?.soundtracks.length ?? 0) < MAX_SOUNDTRACKS),
+  );
+
+  async function placeSong() {
+    const t = live.timeline;
+    if (!item || !info || !t || !desk.audio) return;
+    const plan = placeCommands({ ...t, audio: desk.audio }, item.id, info.duration, placeTrack?.id ?? null, player.time);
+    if (!plan) return;
+    const result = await desk.send(plan.commands);
+    const id = result?.created.find((c) => c.startsWith("i"));
+    if (id) ui.pickSong(id, item.id, plan.track);
+  }
+
   async function addToEnd() {
     if (!item) return;
     await live.commands([{ type: "add_clip", source: item.id }]);
@@ -66,7 +98,12 @@
     <p class="hint">Pick a clip or song in the bin to see its details.</p>
   {:else}
     <div class="phead">
-      {#if clip}
+      {#if song}
+        <span>Selected song · {song.item.id}</span>
+        {#if song.item.setBy === "you"}<span class="who you">Set by you</span>
+        {:else if song.item.setBy === "claude"}<span class="who claude">Set by Claude</span>
+        {:else}<span class="who none">Untouched</span>{/if}
+      {:else if clip}
         <span>Selected clip · {clip.id}</span>
         {#if clip.setBy === "you"}<span class="who you">Set by you</span>
         {:else if clip.setBy === "claude"}<span class="who claude">Set by Claude</span>
@@ -79,6 +116,11 @@
     <div class="ib">
       <div class="ititle">{item.name}</div>
       <div class="ifile" title={item.path}>{item.path}</div>
+
+      {#if song}
+        <SongPanel track={song.track} item={song.item} />
+        <div class="sep" role="separator"></div>
+      {/if}
 
       {#if clip && crop && fmt}
         <dl class="kv">
@@ -140,7 +182,7 @@
         {/if}
         <dt>Analysis</dt>
         <dd>{analysisText}</dd>
-        {#if ov?.tempo}<dt>Tempo</dt><dd>{Math.round(ov.tempo)} BPM · {ov.bars} bars</dd>{/if}
+        {#if ov?.tempo && !song}<dt>Tempo</dt><dd>{Math.round(ov.tempo)} BPM · {ov.bars} bars</dd>{/if}
         {#if ov && item.kind === "video" && item.analysis.status === "ready"}
           <dt>Speech</dt>
           <dd>{ov.speech ? `Yes · ${ov.words ?? 0} words` : "No"}</dd>
@@ -160,6 +202,10 @@
             type="button"
             disabled={!info || live.busy || claude.locked || live.connection !== "live"}
             onclick={addToEnd}>Add to end of timeline</button
+          >
+        {:else if live.timeline}
+          <button class="btn sm" type="button" disabled={!canPlace} onclick={placeSong}
+            >Place at playhead on {placeTrack ? placeTrack.id.toUpperCase() : "a new soundtrack"}</button
           >
         {/if}
         {#if item.status === "failed" || item.status === "missing" || item.analysis.status === "failed"}

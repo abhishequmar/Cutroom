@@ -36,13 +36,18 @@ server/              Python 3.12 via uv (pinned in server/.python-version)
 web/                 Svelte 5 + Vite 5 + TypeScript dashboard
   src/lib/api.ts     token handling, fetch wrapper, media cookie (startMediaSession)
   src/lib/live.svelte.ts  the server state mirrored over the WebSocket (state/change/media), reconnects, actions (by "you")
-  src/lib/ui.svelte.ts    dashboard-only state (bin tab, selected media, picked clip/song); format.ts, status.ts, peaks.ts are pure helpers
+  src/lib/ui.svelte.ts    dashboard-only state (bin tab, selected media, picked clip/song/soundtrack); format.ts, status.ts, peaks.ts are pure helpers
   src/lib/edit.ts    pure timeline-editing maths (drop index, ripple trim + snapping, what an edit changed), tested with vitest
   src/lib/claude.svelte.ts  highlights Claude's edits and holds the short "Claude is editing" lock
-  src/lib/marks.ts   fetches scene/speech marks per video for trim snapping
-  src/lib/player/    segments.ts (pure clip maths), clock.ts (AudioContext master clock), player.svelte.ts (A/B engine)
+  src/lib/marks.svelte.ts  reactive analysis marks per item: scenes/speech of videos, bars/tempo of songs
+  src/lib/mix.ts     pure preview-mix maths (fades, speech on the timeline, duck envelope, track gain); music.ts pure song
+                     editing (place, move, trim, snapping, commands); both tested with vitest
+  src/lib/desk.svelte.ts  the mixing desk: volume drafts, audio edits in flight (`audio` = what you hear and see)
+  src/lib/player/    segments.ts (pure clip maths), clock.ts (AudioContext master clock), player.svelte.ts (A/B engine),
+                     mixer.ts (music voices on the same clock)
   src/components/    AppBar, MediaBin, FolderPicker, Viewer, CropBox, FrameCheck, Inspector, ActivityFeed,
-                     TimelineView (reorder, trim, zoom)
+                     TimelineView (reorder, trim, zoom), TrackHeads (M / Duck / volume), MusicLanes (songs),
+                     SongPanel (picked song in the Inspector)
 projects/<name>/     user projects (gitignored)
 docs/                plan and blueprint
 .mcp.json            registers cutroom-mcp with Claude Code (stdio)
@@ -96,7 +101,7 @@ cd web && npm run build
 
 - Two `<video>` elements in the Viewer: the active one shows the clip under the playhead, the standby is paused on the next clip **0.25 s before its in-point** and starts playing (hidden, gain 0) that far before the cut, so the swap shows a frame that is already flowing. A clip whose in-point is under 0.25 s can't preroll and may hold one frame at its cut.
 - Time comes from `Clock` (AudioContext `currentTime`, smoothed with `performance.now`; falls back to `performance.now` without audio). Each frame the playing elements are nudged onto it by playback rate (start past 35 ms of drift, stop within 10 ms, at most ±10 %), or seeked when more than 0.3 s off. The clock holds while the active video loads or seeks. Play pins the clock to where the video actually started.
-- Clip audio runs element → per-element gain (only the on-screen one is heard) → clip-audio gain (`clipAudio` volume/mute) → output. M11 adds the music mix to the same context.
+- Clip audio runs element → per-element gain (only the on-screen one is heard) → clip-audio gain (`clipAudio` volume/mute) → output. Music joins the same context (see Soundtracks).
 - Debug: open the dashboard with `?debug` (before `#token=…`) to get `window.cutroomPlayer` with `stats` (drift, rate, swaps, seeks, stalls).
 - Rollup once tree-shook a guard on an object literal's field (`pending` looked always-null because writes went through Svelte's compiled private fields). Keep mutable per-element state in classes.
 - Results of the 60 s, five-cut check are in `docs/benchmarks.md`.
@@ -110,6 +115,17 @@ cd web && npm run build
 - Each `claude` version locks editing for 2.5 s (a run of edits keeps it locked) and highlights the clips and songs it changed (`changedIds`; a reorder flags only the clips that moved). Play and seek still work. Undo, Redo and Add to end wait too.
 - Zoom: Fit to Ctrl + scroll / + − up to 320 px/s. The fit scale grows with the edit but doesn't shrink after each trim (Fit resets it), so clips don't jump under the pointer.
 - The picked clip or song is sent with `PUT /selection` for Claude's `get_selection`.
+
+## Soundtracks (M11)
+
+- **Mixer** (`player/mixer.ts`): each song within 3 s of the playhead gets its own `<audio>` element streaming `audio.m4a` (nothing decoded whole), element → gain → output on the player's AudioContext. Each frame the player calls `mixer.update(t, running)`: songs under the playhead play and are nudged onto the clock like the videos (start past 40 ms, stop within 15 ms, seek past 0.3 s); upcoming ones wait cued, starting 0.2 s early at gain 0. While the video loads, songs pause.
+- **Levels** come from `desk.audio`, so a slider you are dragging, a mute in flight or Claude's change is heard on the next frame: song gain = fade × track volume (0 if muted) × ducking. Clip audio is the existing master gain, also read from the desk.
+- **Rules the export (M12) must match** (`mix.ts`): fades are linear; music past the end of the video also fades out over the last 2 s of the video; ducking lowers a track by `amountDb` under speech, where speech is each clip's analysis speech ranges mapped onto the timeline (whole clip when only its `speech` flag is known), gaps under 1 s bridged, dipping 0.2 s before the words and recovering over 0.6 s, interpolated in dB. **Nothing ducks while clip audio is muted or at 0.**
+- **Editing** (by `you`): track heads have M, Duck and a volume slider (sent as one `set_mix` on release) and × to remove a soundtrack; **+ Add soundtrack** in the timeline bar. Drag a song sideways to move it, up/down onto another soundtrack (dropping on an overlap is refused and shown red); its start or end snaps within 8 px to cuts, the playhead and other songs' edges, else whole frames. Drag its edges to trim: the start edge moves start and in-point together (`trim_music` + `move_music` in one edit, ordered so nothing overlaps in between, fades shortened if they no longer fit); edges stop at the file ends and neighbours and snap to the song's own bars too. Alt + ← → nudges 0.5 s (Shift: a frame), Alt + ↑ ↓ moves to the next soundtrack, Delete removes.
+- **Placing:** a song picked in the bin gets **Place at playhead on M…** in the Inspector: the picked soundtrack (click a lane or head), else the first, else a new one in the same edit (the client predicts the server's next `m` ID). If a song is in the way it goes after it.
+- **Drawn:** waveform for the in–out part (height follows volume), faint bar lines from the song's analysis, fade ramps, duck stripes where ducking applies, hatched red past the end of the video. Clip audio shows each clip's waveform. Clip trims also snap to the bars of audible songs.
+- **Inspector** for a picked song: soundtrack, start/end, part of the song, tempo and bar length, fade in/out, ducking amount (−6 to −24 dB), End with the video, Remove.
+- Debug: `cutroomPlayer.stats.music` has `levels` (gain per item), `duck` (depth at the playhead), `drift`, `voices`, `seeks`. Results of the live mix check are in `docs/benchmarks.md`.
 
 ## Frame box (M10)
 
@@ -155,6 +171,6 @@ cd web && npm run build
 - [x] M8 Player
 - [x] M9 Video timeline with reorder and trimming
 - [x] M10 Frame box
-- [ ] M11 Soundtracks
+- [x] M11 Soundtracks
 - [ ] M12 Export
 - [ ] M13 Hardening

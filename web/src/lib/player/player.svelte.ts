@@ -8,11 +8,14 @@
  * it with a small playback-rate change, or a seek if it is far off.
  *
  * Clip audio comes from the video elements, routed through the AudioContext so
- * the clip-audio volume and mute apply live (and the M11 mixer can join in).
+ * the clip-audio volume and mute apply live. Music joins the same context through
+ * the mixer (`mixer.ts`), which follows the same clock.
  */
 
+import { desk } from "../desk.svelte";
 import { live } from "../live.svelte";
 import { Clock } from "./clock";
+import { Mixer, type MusicStats } from "./mixer";
 import { correction, indexAt, segments, sourceTime, total, type Segment } from "./segments";
 
 /**
@@ -59,6 +62,7 @@ export interface Stats {
   stalls: number;
   /** Recent hard seeks: [timeline seconds, drift]. */
   seekLog: [number, number][];
+  music: MusicStats;
 }
 
 class Player {
@@ -72,7 +76,8 @@ class Player {
   /** Playing, but the video is still loading. */
   waiting = $state(false);
 
-  stats: Stats = { drift: 0, rate: 1, seeks: 0, swaps: 0, stalls: 0, seekLog: [] };
+  #mixer = new Mixer();
+  stats: Stats = { drift: 0, rate: 1, seeks: 0, swaps: 0, stalls: 0, seekLog: [], music: this.#mixer.stats };
 
   #clock = new Clock();
   #slots: Slot[] = [];
@@ -102,6 +107,7 @@ class Player {
         s.el.load();
       }
       this.#slots = [];
+      this.#mixer.clear();
     };
   }
 
@@ -141,6 +147,7 @@ class Player {
       s.el.pause();
       s.el.playbackRate = 1;
     }
+    this.#mixer.pause();
     this.sync();
   }
 
@@ -154,6 +161,7 @@ class Player {
     this.time = Math.min(Math.max(0, t), end);
     this.#clock.set(this.time, this.playing ? 1 : 0);
     this.#place(this.time, true);
+    this.#mixer.update(this.time, this.playing);
   }
 
   /** Step by whole frames at the sequence frame rate. */
@@ -167,7 +175,11 @@ class Player {
   sync(): void {
     const end = this.duration;
     if (this.time > end) this.time = end;
-    if (!this.playing) this.#place(this.time, true);
+    if (!this.playing) {
+      this.#place(this.time, true);
+      // Cue the songs at the playhead, so play starts with them ready.
+      this.#mixer.update(this.time, false);
+    }
   }
 
   // Engine
@@ -197,6 +209,8 @@ class Player {
     }
     this.time = t;
     this.#place(t, false);
+    this.applyMix();
+    this.#mixer.update(t, !this.waiting);
     this.#raf = requestAnimationFrame(this.#tick);
   };
 
@@ -328,6 +342,7 @@ class Player {
 
   async #wakeAudio(): Promise<void> {
     const ctx = await this.#clock.wake();
+    if (ctx) this.#mixer.attach(ctx);
     if (!ctx || this.#master) return;
     try {
       this.#master = ctx.createGain();
@@ -356,9 +371,9 @@ class Player {
     });
   }
 
-  /** Clip-audio volume and mute from the timeline. */
+  /** Clip-audio volume and mute, as the desk has them (a slider you are dragging included). */
   applyMix(): void {
-    const mix = live.timeline?.audio.clipAudio;
+    const mix = desk.audio?.clipAudio;
     const level = !mix || mix.mute ? 0 : mix.volume;
     const ctx = this.#clock.context;
     if (this.#master && ctx) this.#master.gain.setTargetAtTime(level, ctx.currentTime, 0.02);
