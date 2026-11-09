@@ -27,7 +27,7 @@ A video editor that Claude Code drives. Claude edits a timeline through MCP tool
 ```
 start.bat            build dashboard if needed, start server, open browser
 server/              Python 3.12 via uv (pinned in server/.python-version)
-  cutroom/           FastAPI app: config, security, app, (later) models, store, commands, jobs, media/
+  cutroom/           FastAPI app: config, security, app, models, store, (later) commands, jobs, media/
   tests/             pytest
 web/                 Svelte 5 + Vite 5 + TypeScript dashboard
   src/lib/api.ts     token handling + fetch wrapper
@@ -61,7 +61,7 @@ cd web && npm run build
 ## Milestone status
 
 - [x] M1 Setup: repo, uv project, Vite app, start.bat, security token
-- [ ] M2 Timeline model and store
+- [x] M2 Timeline model and store
 - [ ] M3 Commands and live updates
 - [ ] M4 Import and proxies
 - [ ] M5 Analysis
