@@ -8,9 +8,10 @@ export default defineConfig({
   server: {
     port: 5173,
     strictPort: true,
-    // During `npm run dev`, API calls and the WebSocket go to the running Python server.
+    // During `npm run dev`, API calls, the WebSocket and prepared media go to the running Python server.
     proxy: {
       "/api": { target: SERVER, changeOrigin: true, ws: true },
+      "/media": { target: SERVER, changeOrigin: true },
     },
   },
   build: {

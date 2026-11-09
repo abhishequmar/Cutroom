@@ -1,0 +1,43 @@
+# Proxy speed on this laptop
+
+Measured 2026-11-09 for M4 on the i5-10210U / Intel UHD 620 laptop, FFmpeg 9.0.2 (gyan.dev full build), mains power, nothing else running. Footage: the 16 DJI clips in `E:\Claude\` (one 4K, fifteen 8K, all HEVC Main 10 at 29.97 fps, 131 s in total, 1.6 GB).
+
+"Speed" is seconds of footage per second of work: 1× means a 10 s clip takes 10 s.
+
+## Proxies (960×540 H.264, keyframe every 12 frames, AAC + 16 kHz speech WAV)
+
+| Source | Route | Speed | Notes |
+|---|---|---|---|
+| 4K HEVC 10-bit | Quick Sync, all on GPU | **2.1–2.8×** | 13.7 s clip in 4.9 s |
+| 8K HEVC 10-bit | Quick Sync, all on GPU | **0.74–1.16×** (about 1×) | 13 clips; short clips are slower because start-up costs about 2 s |
+| 8K HEVC 10-bit, rotated | Quick Sync decode and scale, CPU turns the 540p frame | **0.51–0.56×** | 2 clips (90° and 180°) |
+| 8K HEVC 10-bit | CPU only (libx264) | 0.12–0.15× | 7–8 s of work per second of footage |
+| 4K HEVC 10-bit | CPU decode, libx264 or Quick Sync encode | 0.51–0.52× | The HEVC decode is the bottleneck, not the encoder |
+| 4K HEVC 10-bit | D3D11VA decode, download, CPU scale | 0.87× | Copying 4K frames back to memory is costly |
+
+Quick Sync works here **only with a DXVA2 child device** (`-init_hw_device qsv=qs:hw_any,child_device_type=dxva2`). The default D3D11 route, `scale_qsv`, and `scale_d3d11` all fail with "Could not create the texture (80070057)".
+
+Quick Sync's own rotation (`vpp_qsv transpose`) gave wrong results on this GPU: one clip left unturned, the other turned the wrong way. So rotated clips are scaled on the GPU and turned with FFmpeg's `transpose` at 540p.
+
+## Thumbnails (320 px wide, from the original)
+
+| Method | 8K clip |
+|---|---|
+| Embedded preview frame (DJI stores a 1280×720 still) | **0.23 s** |
+| Keyframe-only decode near ⅓ of the clip | 2.0–2.5 s |
+| Exact-frame decode | 5.1–7.5 s |
+
+Cutroom uses the embedded still when the clip isn't rotated, and otherwise a keyframe.
+
+## Whole-folder import
+
+| | Before tuning | After |
+|---|---|---|
+| Thumbnails for all 16 clips | about 2 min | **4 s** |
+| First proxy ready | n/a | 9 s |
+| All 16 clips ready | 393 s | about 145 s (estimated: 225 s measured with the two rotated clips still on the CPU; they now take 13 s each instead of 43–63 s) |
+| Cache size | | 36 MB for 131 s of footage, against 1.6 GB of originals |
+
+## What this means for 8K
+
+The plan said to queue 8K proxies overnight if 8K ran slower than about 5× real time. **CPU-only 8K is slower than that (7–8×), but Quick Sync runs 8K at about 1×**, so no overnight queue is needed while Quick Sync works. Cutroom still prepares anything above 4K last, after every thumbnail and smaller clip. If Quick Sync fails on a file, the job tries it once more before using the CPU, and records why in the clip's `prep.note`.

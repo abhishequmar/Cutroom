@@ -14,12 +14,13 @@ which Claude sends only when you asked for that change.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import PurePath
 from typing import Annotated, Literal, Self, Union
 
 from pydantic import Field, TypeAdapter, model_validator
 
+from .media.probe import MediaKind
 from .models import (
     ID_PATTERN,
     MAX_SOUNDTRACKS,
@@ -46,6 +47,14 @@ class CommandError(StoreError):
     """A command that can't be applied, with a message fit for the activity feed."""
 
 
+# The media bin as commands see it: media ID -> (kind, duration or None, display name).
+Media = Mapping[str, tuple[MediaKind, float | None, str]]
+
+
+class _NoMedia(dict):
+    """Stands in when no bin is given: sources go unchecked."""
+
+
 class Command(Model):
     # Set by Claude only when you asked it to change something you set by hand.
     override: bool = False
@@ -58,9 +67,11 @@ class AddClip(Command):
     """Put a clip from the bin on the video track, after or before another clip (default: at the end)."""
 
     type: Literal["add_clip"]
+    # A video's media ID from the bin, such as "v3".
     source: str = Field(min_length=1)
     in_: Seconds = Field(0.0, alias="in")
-    out: float = Field(gt=0)
+    # Defaults to the end of the source.
+    out: float | None = Field(None, gt=0)
     after: Id | None = None
     before: Id | None = None
     crop: Crop | None = None
@@ -146,11 +157,13 @@ class PlaceMusic(Command):
     """Put a song on a soundtrack at ``start`` seconds on the timeline."""
 
     type: Literal["place_music"]
+    # A song's media ID from the bin, such as "s1".
     source: str = Field(min_length=1)
     track: Id
     start: Seconds
     in_: Seconds = Field(0.0, alias="in")
-    out: float = Field(gt=0)
+    # Defaults to the end of the song.
+    out: float | None = Field(None, gt=0)
     fade_in: Seconds = 0.0
     fade_out: Seconds = 0.0
 
@@ -252,22 +265,52 @@ def parse(data: dict) -> AnyCommand:
 # Applying
 
 
-def run(t: Timeline, cmd: AnyCommand, by: Who) -> str:
-    """Apply one command to ``t`` in place and return its activity label."""
+def run(t: Timeline, cmd: AnyCommand, by: Who, media: Media | None = None) -> str:
+    """Apply one command to ``t`` in place and return its activity label.
+
+    With ``media`` (the bin, by ID), sources are checked: they must exist, be the
+    right kind, and in/out points must fall inside the file. Without it (pure tests)
+    any source string is accepted.
+    """
     handler = _HANDLERS[type(cmd)]
-    return handler(t, cmd, by)
+    return handler(t, cmd, by, media if media is not None else _NoMedia())
 
 
 def _secs(x: float) -> str:
     return f"{x:.2f}".rstrip("0").rstrip(".") + "s"
 
 
-def _clip_name(c: Clip) -> str:
-    return f"{PurePath(c.source).stem} ({c.id})"
+def _clip_name(c: Clip, media: Media) -> str:
+    return f"{_source_name(c.source, media)} ({c.id})"
 
 
-def _song_name(i: MusicItem) -> str:
-    return f"{PurePath(i.source).stem} ({i.id})"
+def _song_name(i: MusicItem, media: Media) -> str:
+    return f"{_source_name(i.source, media)} ({i.id})"
+
+
+def _source_name(source: str, media: Media) -> str:
+    fact = media.get(source)
+    return fact[2] if fact else PurePath(source).stem
+
+
+def _source(media: Media, source: str, kind: MediaKind) -> float | None:
+    """Check a source against the bin and return its duration (None when unchecked)."""
+    if isinstance(media, _NoMedia):
+        return None
+    fact = media.get(source)
+    noun = "video" if kind == "video" else "song"
+    if fact is None:
+        raise CommandError(f"There is no {noun} {source!r} in the media bin")
+    if fact[0] != kind:
+        raise CommandError(f"{source} is a {'song' if fact[0] == 'song' else 'video'}, not a {noun}")
+    return fact[1]
+
+
+def _within(what: str, in_: float, out: float, duration: float | None) -> None:
+    if duration is not None and out > duration + 1e-3:
+        raise CommandError(f"{what} is only {_secs(duration)} long, so it can't end at {_secs(out)}")
+    if out <= in_:
+        raise CommandError(f"{what} would end ({_secs(out)}) before it starts ({_secs(in_)})")
 
 
 def _guard(set_by: Who | None, by: Who, override: bool, what: str) -> None:
@@ -311,25 +354,30 @@ def _insert_at(t: Timeline, after: str | None, before: str | None) -> int:
     return len(t.sequence)
 
 
-def _check_free(track: Soundtrack, item: MusicItem) -> None:
+def _check_free(track: Soundtrack, item: MusicItem, media: Media) -> None:
     """Refuse a song that would overlap another on the same soundtrack."""
     for other in track.items:
         if other.id == item.id:
             continue
         if item.start < other.end - 1e-6 and other.start < item.end - 1e-6:
             raise CommandError(
-                f"{_song_name(item)} would overlap {_song_name(other)} on {track.id}, "
+                f"{_song_name(item, media)} would overlap {_song_name(other, media)} on {track.id}, "
                 f"which runs {_secs(other.start)}–{_secs(other.end)}"
             )
 
 
-def _add_clip(t: Timeline, cmd: AddClip, by: Who) -> str:
+def _add_clip(t: Timeline, cmd: AddClip, by: Who, media: Media) -> str:
     at = _insert_at(t, cmd.after, cmd.before)
+    duration = _source(media, cmd.source, "video")
+    out = cmd.out if cmd.out is not None else duration
+    if out is None:
+        raise CommandError("Give an out point: the length of this source isn't known")
+    _within(_source_name(cmd.source, media), cmd.in_, out, duration)
     clip = Clip(
         id=next_id(t, "c"),
         source=cmd.source,
         in_=cmd.in_,
-        out=cmd.out,
+        out=out,
         crop=cmd.crop or Crop(),
         set_by=by,
     )
@@ -340,38 +388,36 @@ def _add_clip(t: Timeline, cmd: AddClip, by: Who) -> str:
         where = f"before {cmd.before}"
     else:
         where = "at the end"
-    return f"Added {_clip_name(clip)} {where}"
+    return f"Added {_clip_name(clip, media)} {where}"
 
 
-def _move_clip(t: Timeline, cmd: MoveClip, by: Who) -> str:
+def _move_clip(t: Timeline, cmd: MoveClip, by: Who, media: Media) -> str:
     clip = _clip(t, cmd.clip)
-    _guard(clip.set_by, by, cmd.override, _clip_name(clip))
+    _guard(clip.set_by, by, cmd.override, _clip_name(clip, media))
     anchor = cmd.after or cmd.before
     if anchor == clip.id:
         raise CommandError(f"Can't move {clip.id} relative to itself")
     t.sequence.remove(clip)
     t.sequence.insert(_insert_at(t, cmd.after, cmd.before), clip)
     clip.set_by = by
-    return f"Moved {_clip_name(clip)} {'after' if cmd.after else 'before'} {anchor}"
+    return f"Moved {_clip_name(clip, media)} {'after' if cmd.after else 'before'} {anchor}"
 
 
-def _trim_clip(t: Timeline, cmd: TrimClip, by: Who) -> str:
+def _trim_clip(t: Timeline, cmd: TrimClip, by: Who, media: Media) -> str:
     clip = _clip(t, cmd.clip)
-    _guard(clip.set_by, by, cmd.override, _clip_name(clip))
+    _guard(clip.set_by, by, cmd.override, _clip_name(clip, media))
     new_in = clip.in_ if cmd.in_ is None else cmd.in_
     new_out = clip.out if cmd.out is None else cmd.out
-    if new_out <= new_in:
-        raise CommandError(
-            f"{_clip_name(clip)} would end ({_secs(new_out)}) before it starts ({_secs(new_in)})"
-        )
+    duration = media.get(clip.source, (None, None, ""))[1]
+    _within(_clip_name(clip, media), new_in, new_out, duration)
     clip.in_, clip.out = new_in, new_out
     clip.set_by = by
-    return f"Trimmed {_clip_name(clip)} to {_secs(new_in)}–{_secs(new_out)} of the source"
+    return f"Trimmed {_clip_name(clip, media)} to {_secs(new_in)}–{_secs(new_out)} of the source"
 
 
-def _set_crop(t: Timeline, cmd: SetCrop, by: Who) -> str:
+def _set_crop(t: Timeline, cmd: SetCrop, by: Who, media: Media) -> str:
     clip = _clip(t, cmd.clip)
-    _guard(clip.set_by, by, cmd.override, _clip_name(clip))
+    _guard(clip.set_by, by, cmd.override, _clip_name(clip, media))
     try:
         crop = Crop(x=cmd.x, y=cmd.y, w=cmd.w, h=cmd.h)
     except ValueError as exc:
@@ -379,18 +425,18 @@ def _set_crop(t: Timeline, cmd: SetCrop, by: Who) -> str:
     clip.crop = crop
     clip.set_by = by
     if crop == Crop():
-        return f"Reset the frame of {_clip_name(clip)}"
-    return f"Reframed {_clip_name(clip)} to {round(crop.w * 100)}% × {round(crop.h * 100)}% of the shot"
+        return f"Reset the frame of {_clip_name(clip, media)}"
+    return f"Reframed {_clip_name(clip, media)} to {round(crop.w * 100)}% × {round(crop.h * 100)}% of the shot"
 
 
-def _remove_clip(t: Timeline, cmd: RemoveClip, by: Who) -> str:
+def _remove_clip(t: Timeline, cmd: RemoveClip, by: Who, media: Media) -> str:
     clip = _clip(t, cmd.clip)
-    _guard(clip.set_by, by, cmd.override, _clip_name(clip))
+    _guard(clip.set_by, by, cmd.override, _clip_name(clip, media))
     t.sequence.remove(clip)
-    return f"Removed {_clip_name(clip)} from the timeline"
+    return f"Removed {_clip_name(clip, media)} from the timeline"
 
 
-def _set_format(t: Timeline, cmd: SetFormat, by: Who) -> str:
+def _set_format(t: Timeline, cmd: SetFormat, by: Who, media: Media) -> str:
     try:
         t.format = Format(
             aspect=cmd.aspect,
@@ -404,7 +450,7 @@ def _set_format(t: Timeline, cmd: SetFormat, by: Who) -> str:
     return f"Set the format to {f.aspect}, {f.width}×{f.height} at {f.fps:g} fps"
 
 
-def _add_soundtrack(t: Timeline, cmd: AddSoundtrack, by: Who) -> str:
+def _add_soundtrack(t: Timeline, cmd: AddSoundtrack, by: Who, media: Media) -> str:
     if len(t.audio.soundtracks) >= MAX_SOUNDTRACKS:
         raise CommandError(f"There are already {MAX_SOUNDTRACKS} soundtracks, the most a timeline can have")
     track = Soundtrack(id=next_id(t, "m"), set_by=by)
@@ -412,57 +458,62 @@ def _add_soundtrack(t: Timeline, cmd: AddSoundtrack, by: Who) -> str:
     return f"Added soundtrack {track.id}"
 
 
-def _remove_soundtrack(t: Timeline, cmd: RemoveSoundtrack, by: Who) -> str:
+def _remove_soundtrack(t: Timeline, cmd: RemoveSoundtrack, by: Who, media: Media) -> str:
     track = _track(t, cmd.track)
     _guard(track.set_by, by, cmd.override, f"soundtrack {track.id}")
     for item in track.items:
-        _guard(item.set_by, by, cmd.override, f"{_song_name(item)} on {track.id}")
+        _guard(item.set_by, by, cmd.override, f"{_song_name(item, media)} on {track.id}")
     t.audio.soundtracks.remove(track)
     n = len(track.items)
     songs = f" and its {n} song{'s' if n != 1 else ''}" if n else ""
     return f"Removed soundtrack {track.id}{songs}"
 
 
-def _place_music(t: Timeline, cmd: PlaceMusic, by: Who) -> str:
+def _place_music(t: Timeline, cmd: PlaceMusic, by: Who, media: Media) -> str:
     track = _track(t, cmd.track)
+    duration = _source(media, cmd.source, "song")
+    out = cmd.out if cmd.out is not None else duration
+    if out is None:
+        raise CommandError("Give an out point: the length of this song isn't known")
+    _within(_source_name(cmd.source, media), cmd.in_, out, duration)
     try:
         item = MusicItem(
             id=next_id(t, "i"),
             source=cmd.source,
             start=cmd.start,
             in_=cmd.in_,
-            out=cmd.out,
+            out=out,
             fade_in=cmd.fade_in,
             fade_out=cmd.fade_out,
             set_by=by,
         )
     except ValueError as exc:
         raise CommandError(f"Can't place that song: {_first_error(exc)}") from exc
-    _check_free(track, item)
+    _check_free(track, item, media)
     track.items.append(item)
     track.items.sort(key=lambda i: i.start)
-    return f"Placed {_song_name(item)} on {track.id} at {_secs(item.start)}"
+    return f"Placed {_song_name(item, media)} on {track.id} at {_secs(item.start)}"
 
 
-def _move_music(t: Timeline, cmd: MoveMusic, by: Who) -> str:
+def _move_music(t: Timeline, cmd: MoveMusic, by: Who, media: Media) -> str:
     source_track, item = _item(t, cmd.item)
-    _guard(item.set_by, by, cmd.override, _song_name(item))
+    _guard(item.set_by, by, cmd.override, _song_name(item, media))
     target = source_track if cmd.track is None else _track(t, cmd.track)
     if cmd.start is not None:
         item.start = cmd.start
-    _check_free(target, item)
+    _check_free(target, item, media)
     if target is not source_track:
         source_track.items.remove(item)
         target.items.append(item)
     target.items.sort(key=lambda i: i.start)
     item.set_by = by
     where = f"to {target.id} at" if target is not source_track else "to"
-    return f"Moved {_song_name(item)} {where} {_secs(item.start)}"
+    return f"Moved {_song_name(item, media)} {where} {_secs(item.start)}"
 
 
-def _trim_music(t: Timeline, cmd: TrimMusic, by: Who) -> str:
+def _trim_music(t: Timeline, cmd: TrimMusic, by: Who, media: Media) -> str:
     track, item = _item(t, cmd.item)
-    _guard(item.set_by, by, cmd.override, _song_name(item))
+    _guard(item.set_by, by, cmd.override, _song_name(item, media))
     try:
         trimmed = MusicItem.model_validate(
             {
@@ -481,25 +532,26 @@ def _trim_music(t: Timeline, cmd: TrimMusic, by: Who) -> str:
             }
         )
     except ValueError as exc:
-        raise CommandError(f"Can't trim {_song_name(item)} like that: {_first_error(exc)}") from exc
-    _check_free(track, trimmed)
+        raise CommandError(f"Can't trim {_song_name(item, media)} like that: {_first_error(exc)}") from exc
+    _within(_song_name(item, media), trimmed.in_, trimmed.out, media.get(item.source, (None, None, ""))[1])
+    _check_free(track, trimmed, media)
     track.items[track.items.index(item)] = trimmed
     parts = []
     if cmd.in_ is not None or cmd.out is not None:
         parts.append(f"to {_secs(trimmed.in_)}–{_secs(trimmed.out)} of the song")
     if cmd.fade_in is not None or cmd.fade_out is not None:
         parts.append(f"with fades of {_secs(trimmed.fade_in)} in and {_secs(trimmed.fade_out)} out")
-    return f"Trimmed {_song_name(trimmed)} {' '.join(parts)}"
+    return f"Trimmed {_song_name(trimmed, media)} {' '.join(parts)}"
 
 
-def _remove_music(t: Timeline, cmd: RemoveMusic, by: Who) -> str:
+def _remove_music(t: Timeline, cmd: RemoveMusic, by: Who, media: Media) -> str:
     track, item = _item(t, cmd.item)
-    _guard(item.set_by, by, cmd.override, _song_name(item))
+    _guard(item.set_by, by, cmd.override, _song_name(item, media))
     track.items.remove(item)
-    return f"Removed {_song_name(item)} from {track.id}"
+    return f"Removed {_song_name(item, media)} from {track.id}"
 
 
-def _set_mix(t: Timeline, cmd: SetMix, by: Who) -> str:
+def _set_mix(t: Timeline, cmd: SetMix, by: Who, media: Media) -> str:
     if cmd.track == CLIP_AUDIO:
         mix, name = t.audio.clip_audio, "clip audio"
     else:
@@ -518,7 +570,7 @@ def _set_mix(t: Timeline, cmd: SetMix, by: Who) -> str:
     return text[0].upper() + text[1:]
 
 
-def _set_ducking(t: Timeline, cmd: SetDucking, by: Who) -> str:
+def _set_ducking(t: Timeline, cmd: SetDucking, by: Who, media: Media) -> str:
     track = _track(t, cmd.track)
     _guard(track.set_by, by, cmd.override, f"soundtrack {track.id}")
     track.duck = Duck(
@@ -539,7 +591,7 @@ def _first_error(exc: ValueError) -> str:
     return str(exc)
 
 
-_HANDLERS: dict[type, Callable[[Timeline, object, Who], str]] = {
+_HANDLERS: dict[type, Callable[[Timeline, object, Who, Media], str]] = {
     AddClip: _add_clip,
     MoveClip: _move_clip,
     TrimClip: _trim_clip,
@@ -557,12 +609,12 @@ _HANDLERS: dict[type, Callable[[Timeline, object, Who], str]] = {
 }  # type: ignore[dict-item]
 
 
-def run_all(t: Timeline, cmds: list[AnyCommand], by: Who) -> list[str]:
+def run_all(t: Timeline, cmds: list[AnyCommand], by: Who, media: Media | None = None) -> list[str]:
     """Apply several commands in order. If one fails, the caller discards the whole draft."""
     labels = []
     for n, cmd in enumerate(cmds, start=1):
         try:
-            labels.append(run(t, cmd, by))
+            labels.append(run(t, cmd, by, media))
         except CommandError as exc:
             if len(cmds) == 1:
                 raise

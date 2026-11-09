@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { api, ApiError, hasToken, openSocket, type Health } from "./lib/api";
+  import { api, ApiError, hasToken, openSocket, startMediaSession, type Health } from "./lib/api";
 
   type Check = { state: "pending" | "ok" | "fail"; detail: string };
 
@@ -15,7 +15,10 @@
     }
 
     api<Health>("/health")
-      .then((h) => (server = { state: "ok", detail: `Version ${h.version}` }))
+      .then((h) => {
+        server = { state: "ok", detail: `Version ${h.version}` };
+        return startMediaSession();
+      })
       .catch((e) => {
         const msg = e instanceof ApiError ? e.message : "The server isn't reachable. Is start.bat still running?";
         server = { state: "fail", detail: msg };

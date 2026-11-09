@@ -65,6 +65,14 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   return (await res.json()) as T;
 }
 
+/**
+ * Trade the token for the media cookie, so <video> and <img> can load proxies,
+ * thumbnails and waveforms from /media (they can't send the token header).
+ */
+export function startMediaSession(): Promise<unknown> {
+  return api("/session", { method: "POST" });
+}
+
 export function openSocket(): WebSocket {
   const scheme = location.protocol === "https:" ? "wss" : "ws";
   return new WebSocket(`${scheme}://${location.host}/api/ws`, [WS_SUBPROTOCOL, token ?? ""]);

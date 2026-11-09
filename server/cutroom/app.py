@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import re
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import FastAPI, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field
 
@@ -16,9 +19,14 @@ from . import __version__
 from .commands import AnyCommand
 from .config import PROJECTS_DIR
 from .editor import Editor, NoProject
-from .models import Format, Model, Who
-from .security import WS_SUBPROTOCOL, SecurityMiddleware
-from .store import HistoryEntry, ProjectNotFound, StoreError
+from .folders import FolderError, list_folder, roots
+from .library import CACHE_DIR, SONG_FILES, VIDEO_FILES
+from .media.ffmpeg import Tools
+from .models import ID_PATTERN, Format, Model, Who
+from .security import WS_SUBPROTOCOL, SecurityMiddleware, media_cookie_header
+from .store import PROJECT_NAME, HistoryEntry, ProjectNotFound, StoreError
+
+PREPARED_NAMES = set(VIDEO_FILES.values()) | set(SONG_FILES.values())
 
 FALLBACK_PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Cutroom</title>
@@ -60,6 +68,13 @@ class OpenProject(Model):
     name: str
 
 
+class ImportRequest(Model):
+    """Files and/or folders to add to the bin."""
+
+    paths: list[str] = Field(min_length=1, max_length=500)
+    recursive: bool = False
+
+
 def _error(status: int, message: str) -> JSONResponse:
     return JSONResponse({"error": message}, status_code=status)
 
@@ -75,10 +90,27 @@ def _readable(exc: RequestValidationError) -> str:
 
 
 def create_app(
-    token: str, port: int, web_dist: Path | None = None, projects_dir: Path | None = None
+    token: str,
+    port: int,
+    web_dist: Path | None = None,
+    projects_dir: Path | None = None,
+    tools: Tools | None = None,
 ) -> FastAPI:
-    app = FastAPI(title="Cutroom", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
-    editor = Editor(projects_dir or PROJECTS_DIR)
+    """``tools`` is FFmpeg; without it the editor works but can't import media."""
+    projects_dir = projects_dir or PROJECTS_DIR
+    editor = Editor(projects_dir, tools)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        editor.start(asyncio.get_running_loop())
+        try:
+            yield
+        finally:
+            await asyncio.to_thread(editor.stop)
+
+    app = FastAPI(
+        title="Cutroom", version=__version__, docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan
+    )
     app.state.editor = editor
 
     @app.exception_handler(RequestValidationError)
@@ -135,6 +167,53 @@ def create_app(
     @app.get("/api/activity")
     def activity(since: Annotated[int | None, Query(ge=0)] = None) -> dict:
         return {"activity": editor.activity(since)}
+
+    @app.post("/api/session")
+    def session(response: Response) -> dict:
+        """Trade the token for the media cookie, so <video> and <img> can load prepared media."""
+        response.headers["set-cookie"] = media_cookie_header(token)
+        return {"media": True}
+
+    # Import and the media bin
+
+    @app.get("/api/folders")
+    def folders(path: str | None = None) -> dict:
+        if not path:
+            return {"path": None, "parent": None, "roots": roots(), "folders": [], "files": []}
+        try:
+            return {**list_folder(path), "roots": roots()}
+        except FolderError as exc:
+            return _error(404, str(exc))  # type: ignore[return-value]
+
+    @app.get("/api/media")
+    def media() -> dict:
+        editor.require_store()
+        return {"media": editor.media(), "jobs": editor.jobs_summary()}
+
+    @app.get("/api/media/{media_id}")
+    def media_item(media_id: str) -> dict:
+        library = editor.require_library()
+        item = library.get(media_id)
+        if item is None:
+            return _error(404, f"There is no media {media_id!r} in the bin")  # type: ignore[return-value]
+        return editor.media_item(library, item)
+
+    @app.post("/api/media/import")
+    async def import_media(body: ImportRequest) -> dict:
+        return await editor.import_media(body.paths, body.recursive)
+
+    @app.post("/api/media/{media_id}/retry")
+    async def retry_media(media_id: str) -> dict:
+        return await editor.retry_media(media_id)
+
+    @app.get("/media/{project}/{media_id}/{name}")
+    def media_file(project: str, media_id: str, name: str) -> Response:
+        if not (PROJECT_NAME.match(project) and re.match(ID_PATTERN, media_id) and name in PREPARED_NAMES):
+            return _error(404, "No such media file")
+        path = projects_dir / project / CACHE_DIR / media_id / name
+        if not path.is_file():
+            return _error(404, "That file isn't prepared yet")
+        return FileResponse(path, headers={"Cache-Control": "private, no-cache"})
 
     @app.post("/api/commands")
     async def run_commands(body: CommandRequest) -> dict:

@@ -86,7 +86,7 @@ def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-def _write_atomic(path: Path, text: str) -> None:
+def write_atomic(path: Path, text: str) -> None:
     """Write via a temp file and rename, so a crash never leaves a half-written file."""
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(text, encoding="utf-8")
@@ -162,7 +162,7 @@ class Store:
                 break
         if torn:
             # Drop the torn line now, or the next append would be glued onto it.
-            _write_atomic(path, "".join(e.model_dump_json() + "\n" for e in entries))
+            write_atomic(path, "".join(e.model_dump_json() + "\n" for e in entries))
         return entries
 
     @staticmethod
@@ -298,10 +298,10 @@ class Store:
         text = _dump(timeline)
         # Snapshot first, then the log line, then timeline.json. If the server stops
         # partway, open() still finds a consistent state from the history and snapshots.
-        _write_atomic(self.root / VERSIONS_DIR / f"{entry.version:06d}.json", text)
+        write_atomic(self.root / VERSIONS_DIR / f"{entry.version:06d}.json", text)
         with (self.root / HISTORY_FILE).open("a", encoding="utf-8") as f:
             f.write(entry.model_dump_json() + "\n")
-        _write_atomic(self.root / TIMELINE_FILE, text)
+        write_atomic(self.root / TIMELINE_FILE, text)
         self._timeline = timeline
         self._history.append(entry)
 

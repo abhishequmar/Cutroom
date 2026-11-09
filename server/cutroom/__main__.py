@@ -10,6 +10,7 @@ import uvicorn
 
 from .app import create_app
 from .config import HOST, RUNTIME_DIR, WEB_DIST, port_from_env
+from .media.ffmpeg import find_tools
 from .security import make_token, write_runtime
 
 
@@ -33,7 +34,10 @@ def main(argv: list[str] | None = None) -> None:
     if args.open:
         threading.Timer(1.0, webbrowser.open, args=(url,)).start()
 
-    app = create_app(token=token, port=port, web_dist=WEB_DIST)
+    tools = find_tools()
+    if tools is None:
+        print("FFmpeg wasn't found on PATH, so importing media won't work. Install it with: winget install Gyan.FFmpeg")
+    app = create_app(token=token, port=port, web_dist=WEB_DIST, tools=tools)
     app.state.editor.open_latest()
     if app.state.editor.store is not None:
         print(f"Opened project {app.state.editor.store.name!r}")

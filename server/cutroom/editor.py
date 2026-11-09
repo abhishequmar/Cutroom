@@ -3,21 +3,32 @@
 Writes are serialised by an asyncio lock, so broadcasts go out in version order
 and a client that connects mid-stream gets its snapshot before any later change.
 File work runs in a worker thread so the event loop stays responsive.
+
+Media prep runs on the job queue's own thread; its updates are handed to the
+event loop with ``call_soon_threadsafe`` before they reach the hub.
 """
 
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from anyio import to_thread
 
 from . import commands
 from .hub import Client, Hub, Message
+from .jobs import JobQueue
+from .library import Library, MediaItem, scan
+from .media import ffmpeg
+from .media.ffmpeg import Tools
+from .media.probe import ProbeError
 from .models import Format, Timeline, Who
 from .store import HistoryEntry, Store, StoreError, list_projects
 
 ACTIVITY_ON_CONNECT = 50
+PROBE_THREADS = 4
+MAX_IMPORT = 2000
 
 
 class NoProject(StoreError):
@@ -25,11 +36,26 @@ class NoProject(StoreError):
 
 
 class Editor:
-    def __init__(self, projects_dir: Path) -> None:
+    def __init__(self, projects_dir: Path, tools: Tools | None = None) -> None:
         self.projects_dir = projects_dir
         self.hub = Hub()
         self.store: Store | None = None
+        self.library: Library | None = None
+        self.tools = tools
+        self.jobs = JobQueue(tools, self._job_update)
         self._lock = asyncio.Lock()
+        self._loop: asyncio.AbstractEventLoop | None = None
+
+    # Lifecycle
+
+    def start(self, loop: asyncio.AbstractEventLoop) -> None:
+        self._loop = loop
+        self.jobs.start()
+        if self.library is not None:
+            self.jobs.resume(self.library)
+
+    def stop(self) -> None:
+        self.jobs.stop()
 
     # Projects
 
@@ -40,7 +66,7 @@ class Editor:
         """Open the most recently edited project, if there is one. Called at startup."""
         names = self.projects()
         if names:
-            self.store = Store.open(self.projects_dir, names[0])
+            self._set_project(Store.open(self.projects_dir, names[0]))
 
     async def create_project(self, name: str, format: Format | None, by: Who) -> Store:
         async with self._lock:
@@ -54,8 +80,14 @@ class Editor:
             self._switch(store)
             return store
 
-    def _switch(self, store: Store) -> None:
+    def _set_project(self, store: Store) -> None:
         self.store = store
+        self.library = Library.open(store.root)
+        if self._loop is not None:
+            self.jobs.resume(self.library)
+
+    def _switch(self, store: Store) -> None:
+        self._set_project(store)
         self.hub.broadcast(self.state_message(), self.state_message)
 
     def require_store(self) -> Store:
@@ -63,19 +95,29 @@ class Editor:
             raise NoProject("No project is open. Create or open one first.")
         return self.store
 
+    def require_library(self) -> Library:
+        self.require_store()
+        assert self.library is not None
+        return self.library
+
     # Reading
 
     def state(self) -> dict:
         """Everything a client needs to draw the editor from scratch."""
         store = self.store
         if store is None:
-            return {"project": None, "timeline": None, "activity": [], "undo": None, "redo": None}
+            return {
+                "project": None, "timeline": None, "activity": [], "undo": None, "redo": None,
+                "media": [], "jobs": self.jobs_summary(),
+            }  # fmt: skip
         history = store.history()
         return {
             "project": store.name,
             "timeline": store.timeline().to_json_data(),
             "activity": [_entry(e) for e in history[-ACTIVITY_ON_CONNECT:]],
             **self._undo_redo(store),
+            "media": self.media(),
+            "jobs": self.jobs_summary(),
         }
 
     def state_message(self) -> Message:
@@ -91,6 +133,98 @@ class Editor:
     def _undo_redo(store: Store) -> dict:
         u, r = store.can_undo(), store.can_redo()
         return {"undo": _entry(u) if u else None, "redo": _entry(r) if r else None}
+
+    # Media
+
+    def media(self) -> list[dict]:
+        if self.library is None:
+            return []
+        used = self._used()
+        return [self.media_item(self.library, i, used) for i in self.library.items()]
+
+    def media_item(self, library: Library, item: MediaItem, used: dict[str, list[str]] | None = None) -> dict:
+        """An item as clients see it, plus URLs of its prepared files and where it is used."""
+        data = item.to_json_data()
+        base = f"/media/{library.name}/{item.id}"
+        data["files"] = {role: f"{base}/{p.name}" for role, p in library.files(item.id).items()}
+        data["used"] = (used if used is not None else self._used()).get(item.id, [])
+        return data
+
+    def _used(self) -> dict[str, list[str]]:
+        """Timeline IDs (clips and songs) that use each media ID."""
+        used: dict[str, list[str]] = {}
+        if self.store is None:
+            return used
+        t = self.store.timeline()
+        for c in t.sequence:
+            used.setdefault(c.source, []).append(c.id)
+        for tr in t.audio.soundtracks:
+            for i in tr.items:
+                used.setdefault(i.source, []).append(i.id)
+        return used
+
+    def jobs_summary(self) -> dict:
+        current = self.jobs.current
+        return {
+            "pending": self.jobs.pending(),
+            "current": {"project": current[0], "media": current[1]} if current else None,
+            "ffmpeg": self.tools is not None,
+        }
+
+    async def import_media(self, paths: list[str], recursive: bool) -> dict:
+        """Add files and folders to the bin, probe them, and queue their prep."""
+        library = self.require_library()
+        if self.tools is None:
+            raise StoreError("FFmpeg isn't installed or isn't on PATH, so Cutroom can't read media")
+        tools = self.tools
+
+        def work() -> tuple[list[MediaItem], list[MediaItem], list[dict]]:
+            wanted = [Path(p) for p in paths]
+            missing = [{"path": str(p), "reason": "Not found"} for p in wanted if not p.exists()]
+            found = scan([p for p in wanted if p.exists()], recursive)
+            if len(found) > MAX_IMPORT:
+                raise StoreError(f"That is {len(found)} files; import at most {MAX_IMPORT} at a time")
+            added, existing = library.add(found)
+            with ThreadPoolExecutor(PROBE_THREADS) as pool:
+                probed = list(pool.map(lambda i: _probe(tools, library, i), added))
+            return probed, existing, missing
+
+        added, existing, skipped = await to_thread.run_sync(work)
+        for item in added:
+            self.jobs.add(library, item)
+        self.hub.broadcast(
+            {"type": "media", "project": library.name, "items": [self.media_item(library, i) for i in added], "jobs": self.jobs_summary()},
+            self.state_message,
+        )  # fmt: skip
+        return {
+            "added": [self.media_item(library, i) for i in added],
+            "alreadyInBin": [i.id for i in existing],
+            "skipped": skipped,
+        }
+
+    async def retry_media(self, media_id: str) -> dict:
+        library = self.require_library()
+        item = library.get(media_id)
+        if item is None:
+            raise StoreError(f"There is no media {media_id!r} in the bin")
+        if item.info is None and self.tools is not None:
+            item = await to_thread.run_sync(_probe, self.tools, library, item)
+        if item.info is not None:
+            item = library.update(media_id, status="queued", error=None, progress=0.0)
+            self.jobs.add(library, item)
+        data = self.media_item(library, item)
+        self.hub.broadcast({"type": "media", "project": library.name, "items": [data], "jobs": self.jobs_summary()}, self.state_message)
+        return data
+
+    def _job_update(self, library: Library, item: MediaItem) -> None:
+        """Called on the job thread; hand the update to the event loop."""
+        if self._loop is None or self._loop.is_closed():
+            return
+        self._loop.call_soon_threadsafe(self._broadcast_media, library, item)
+
+    def _broadcast_media(self, library: Library, item: MediaItem) -> None:
+        msg = {"type": "media", "project": library.name, "items": [self.media_item(library, item)], "jobs": self.jobs_summary()}
+        self.hub.broadcast(msg, self.state_message)
 
     # Live clients
 
@@ -110,10 +244,11 @@ class Editor:
     ) -> HistoryEntry:
         async with self._lock:
             store = self.require_store()
+            media = self.library.facts() if self.library else {}
             details: list[str] = []
 
             def change(t: Timeline) -> None:
-                details.extend(commands.run_all(t, cmds, by))
+                details.extend(commands.run_all(t, cmds, by, media))
 
             entry = await to_thread.run_sync(
                 lambda: store.apply(
@@ -165,6 +300,17 @@ class Editor:
             "timeline": store.timeline().to_json_data(),
             **self._undo_redo(store),
         }
+
+
+def _probe(tools: Tools, library: Library, item: MediaItem) -> MediaItem:
+    try:
+        info = ffmpeg.probe(tools, Path(item.path))
+    except (ffmpeg.FFmpegError, ProbeError, OSError, ValueError) as exc:
+        return library.update(item.id, status="failed", error=f"FFmpeg can't read this file: {exc}")
+    if info.kind != item.kind:
+        # A .mp4 with only sound is a song; an audio extension with pictures stays a song too.
+        return library.update(item.id, status="failed", error=f"Expected a {item.kind} but found {info.kind} only")
+    return library.update(item.id, info=info)
 
 
 def _entry(e: HistoryEntry) -> dict:

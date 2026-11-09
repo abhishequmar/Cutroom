@@ -12,10 +12,19 @@ can read files and start FFmpeg, so every API request and WebSocket must pass:
    browsers cannot set headers on WebSockets.
 
 Static dashboard files only need the Host check: they contain no user data.
+
+Prepared media under ``/media`` (proxies, thumbnails, waveforms) is loaded by
+``<video>`` and ``<img>``, which can't send headers. The dashboard trades its
+token for an HttpOnly, SameSite=Strict cookie at ``POST /api/session``; media
+requests need the Host check, the Origin check and that cookie. Other websites
+can't read the cookie, and SameSite=Strict keeps browsers from sending it with
+their requests.
 """
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import secrets
 from pathlib import Path
@@ -28,10 +37,32 @@ from .config import DEV_PORT
 TOKEN_HEADER = "x-cutroom-token"
 WS_SUBPROTOCOL = "cutroom"
 API_PREFIX = "/api"
+MEDIA_PREFIX = "/media"
+MEDIA_COOKIE = "cutroom_media"
 
 
 def make_token() -> str:
     return secrets.token_urlsafe(32)
+
+
+def media_key(token: str) -> str:
+    """The media cookie's value: derived from the session token, so it changes with each start."""
+    return hmac.new(token.encode(), b"cutroom media cookie", hashlib.sha256).hexdigest()
+
+
+def media_cookie_header(token: str) -> str:
+    return f"{MEDIA_COOKIE}={media_key(token)}; Path={MEDIA_PREFIX}; HttpOnly; SameSite=Strict"
+
+
+def _cookie(scope: Scope, name: str) -> str | None:
+    raw = _header(scope, "cookie")
+    if not raw:
+        return None
+    for part in raw.split(";"):
+        key, _, value = part.strip().partition("=")
+        if key == name:
+            return value
+    return None
 
 
 def write_runtime(runtime_dir: Path, token: str, port: int) -> Path:
@@ -90,6 +121,7 @@ class SecurityMiddleware:
     ) -> None:
         self.app = app
         self.token = token
+        self.media_key = media_key(token)
         self.hosts = allowed_hosts(port)
         self.origins = allowed_origins(port) | set(extra_origins)
 
@@ -108,13 +140,23 @@ class SecurityMiddleware:
             return
 
         path: str = scope.get("path", "")
-        if not (path == API_PREFIX or path.startswith(API_PREFIX + "/")):
+        is_api = path == API_PREFIX or path.startswith(API_PREFIX + "/")
+        is_media = path.startswith(MEDIA_PREFIX + "/")
+        if not (is_api or is_media):
             await self.app(scope, receive, send)
             return
 
         origin = _header(scope, "origin")
         if origin is not None and origin not in self.origins:
             await self._reject(kind, send, 403, "Requests from other websites are not allowed.")
+            return
+
+        if is_media:
+            cookie = _cookie(scope, MEDIA_COOKIE)
+            if kind != "http" or cookie is None or not secrets.compare_digest(cookie, self.media_key):
+                await self._reject(kind, send, 401, "Open Cutroom from start.bat to load media.")
+                return
+            await self.app(scope, receive, send)
             return
 
         if kind == "http":

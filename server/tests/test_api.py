@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from cutroom.app import create_app
+from cutroom.media.probe import MediaInfo
 
 TOKEN = "test-token-123"
 PORT = 8765
@@ -23,9 +24,16 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
 
 
 @pytest.fixture
-def project(client: TestClient) -> TestClient:
+def project(client: TestClient, tmp_path: Path) -> TestClient:
     res = client.post("/api/projects", json={"name": "trip"}, headers=H)
     assert res.status_code == 201
+    # Put a 10-second video "A.mp4" in the bin as v1, without needing FFmpeg.
+    original = tmp_path / "footage" / "A.mp4"
+    original.parent.mkdir()
+    original.write_bytes(b"not really a video")
+    library = client.app.state.editor.library  # type: ignore[attr-defined]
+    (item,), _ = library.add([original])
+    library.update(item.id, info=MediaInfo(kind="video", duration=10, width=3840, height=2160), status="ready")
     return client
 
 
@@ -36,7 +44,7 @@ def send(client: TestClient, by: str, *commands: dict, label: str | None = None)
     return client.post("/api/commands", json=body, headers=H)
 
 
-ADD = {"type": "add_clip", "source": "A.mp4", "out": 5}
+ADD = {"type": "add_clip", "source": "v1", "out": 5}
 
 
 def connect(client: TestClient):
@@ -175,7 +183,7 @@ def test_a_command_reaches_every_connected_client(project: TestClient) -> None:
             assert msg["type"] == "change"
             assert msg["entry"]["who"] == "claude"
             assert msg["entry"]["version"] == 1
-            assert msg["timeline"]["sequence"][0]["source"] == "A.mp4"
+            assert msg["timeline"]["sequence"][0]["source"] == "v1"
 
 
 def test_changes_arrive_in_version_order(project: TestClient) -> None:
@@ -205,3 +213,22 @@ def test_switching_project_sends_fresh_state(project: TestClient) -> None:
         project.post("/api/projects", json={"name": "harbour"}, headers=H)
         msg = ws.receive_json()
         assert (msg["type"], msg["project"]) == ("state", "harbour")
+
+
+# Sources come from the media bin
+
+
+def test_unknown_source_is_refused(project: TestClient) -> None:
+    res = send(project, "claude", {"type": "add_clip", "source": "v9"})
+    assert res.json()["error"] == "There is no video 'v9' in the media bin"
+
+
+def test_add_clip_defaults_to_the_whole_source(project: TestClient) -> None:
+    clip = send(project, "claude", {"type": "add_clip", "source": "v1"}).json()["timeline"]["sequence"][0]
+    assert (clip["in"], clip["out"]) == (0, 10)
+
+
+def test_out_past_the_end_of_the_source_is_refused(project: TestClient) -> None:
+    send(project, "claude", ADD)
+    res = send(project, "claude", {"type": "trim_clip", "clip": "c1", "out": 12})
+    assert res.json()["error"] == "A (c1) is only 10s long, so it can't end at 12s"
