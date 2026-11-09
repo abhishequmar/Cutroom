@@ -453,6 +453,7 @@ def _fitting_crop(t: Timeline, media: Media, source: str) -> Crop:
 
 
 def _set_format(t: Timeline, cmd: SetFormat, by: Who, media: Media) -> str:
+    _guard(t.format.set_by, by, cmd.override, "the format")
     old = (t.format.width, t.format.height)
     try:
         t.format = Format(
@@ -460,6 +461,7 @@ def _set_format(t: Timeline, cmd: SetFormat, by: Who, media: Media) -> str:
             width=cmd.width,
             height=cmd.height,
             fps=t.format.fps if cmd.fps is None else cmd.fps,
+            set_by=by,
         )
     except ValueError as exc:
         raise CommandError(f"Can't use that format: {_first_error(exc)}") from exc

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -15,10 +16,10 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field
 
-from . import __version__
+from . import __version__, errors
 from .commands import AnyCommand
 from .config import PROJECTS_DIR
-from .editor import Editor, MediaNotFound, NoProject
+from .editor import Editor, MediaNotFound, NoProject, ProjectChanged
 from .folders import FolderError, list_folder, roots
 from .library import ANALYSIS_FILES, CACHE_DIR, SONG_FILES, VIDEO_FILES
 from .media.export import Preset
@@ -44,6 +45,10 @@ code{background:#21252d;padding:2px 6px;border-radius:4px}</style></head>
 </main></body></html>"""
 
 MAX_COMMANDS = 500
+# Seconds between pings on a quiet WebSocket, so a dashboard notices a dead connection (a laptop that slept).
+PING_EVERY = 15.0
+
+log = logging.getLogger("cutroom.app")
 
 
 # Request bodies
@@ -56,11 +61,14 @@ class CommandRequest(Model):
     commands: list[AnyCommand] = Field(min_length=1, max_length=MAX_COMMANDS)
     # Activity line for a group of commands, e.g. "Built a first cut".
     label: str | None = Field(None, min_length=1, max_length=200)
+    # The project the sender is editing; refused with 409 if another one is open now.
+    project: str | None = None
 
 
 class UndoRequest(Model):
     by: Who
     override: bool = False
+    project: str | None = None
 
 
 class NewProject(Model):
@@ -101,13 +109,7 @@ def _error(status: int, message: str) -> JSONResponse:
 
 
 def _readable(exc: RequestValidationError) -> str:
-    parts = []
-    for err in exc.errors():
-        # Drop "body" and the union member names Pydantic adds for tagged unions.
-        loc = [str(p) for p in err["loc"] if p != "body"]
-        msg = str(err["msg"]).removeprefix("Value error, ")
-        parts.append(f"{'.'.join(loc)}: {msg}" if loc else msg)
-    return "; ".join(parts)
+    return errors.plain(exc.errors())
 
 
 def create_app(
@@ -137,6 +139,15 @@ def create_app(
     @app.exception_handler(RequestValidationError)
     async def bad_request(_: Request, exc: RequestValidationError) -> JSONResponse:
         return _error(422, _readable(exc))
+
+    @app.exception_handler(Exception)
+    async def crashed(_: Request, exc: Exception) -> JSONResponse:
+        log.exception("Unexpected error")
+        return _error(500, f"Something went wrong inside Cutroom ({type(exc).__name__}: {exc}). Nothing was changed.")
+
+    @app.exception_handler(ProjectChanged)
+    async def project_changed(_: Request, exc: ProjectChanged) -> JSONResponse:
+        return _error(409, str(exc))
 
     @app.exception_handler(NoProject)
     async def no_project(_: Request, exc: NoProject) -> JSONResponse:
@@ -255,7 +266,7 @@ def create_app(
 
     @app.post("/api/commands")
     async def run_commands(body: CommandRequest) -> dict:
-        entry, created = await editor.run_detailed(body.commands, body.by, body.label)
+        entry, created = await editor.run_detailed(body.commands, body.by, body.label, body.project)
         return {**_result(entry), "created": created}
 
     # Selection, frame checks and export
@@ -293,11 +304,11 @@ def create_app(
 
     @app.post("/api/undo")
     async def undo(body: UndoRequest) -> dict:
-        return _result(await editor.undo(body.by, body.override))
+        return _result(await editor.undo(body.by, body.override, body.project))
 
     @app.post("/api/redo")
     async def redo(body: UndoRequest) -> dict:
-        return _result(await editor.redo(body.by, body.override))
+        return _result(await editor.redo(body.by, body.override, body.project))
 
     def _result(entry: HistoryEntry) -> dict:
         """The change that was made, in the same shape the WebSocket broadcasts."""
@@ -314,7 +325,11 @@ def create_app(
 
         async def pump() -> None:
             while True:
-                await ws.send_json(await client.queue.get())
+                try:
+                    msg = await asyncio.wait_for(client.queue.get(), PING_EVERY)
+                except TimeoutError:
+                    msg = {"type": "ping"}
+                await ws.send_json(msg)
 
         sender = asyncio.create_task(pump())
         try:

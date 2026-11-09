@@ -81,7 +81,7 @@
       >
       <label
         ><input type="radio" name="preset" value="half" bind:group={preset} /> Half · {sizes.half[0]}×{sizes.half[1]}
-        <span class="muted">(about 4× faster)</span></label
+        <span class="muted">(smaller file, somewhat quicker)</span></label
       >
     </fieldset>
     <p class="facts">

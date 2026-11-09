@@ -4,7 +4,13 @@
  * The server sends `state` on connect (and on project switch), then a `change`
  * per version and `media` as prep and analysis progress. This store only ever
  * mirrors those messages; edits go to the server over HTTP and come back here
- * through the socket like anyone else's.
+ * through the socket like anyone else's. The HTTP answer to an edit is applied
+ * too (it is the same change), so an edit never hangs on a socket that died.
+ *
+ * Staying connected through a sleeping laptop: the server pings every 15 s, so a
+ * socket that has heard nothing for `STALE_MS` is dead and is replaced. Waking up
+ * (the tab shown again, the network back) checks straight away instead of waiting
+ * for a timer the browser throttled while the tab was hidden.
  */
 
 import { api, ApiError, hasToken, openSocket, startMediaSession } from "./api";
@@ -26,6 +32,20 @@ export type Connection = "connecting" | "live" | "reconnecting" | "refused" | "n
 
 const FEED_LIMIT = 200;
 const RETRY_MS = [1000, 2000, 4000, 8000];
+/** No message (not even a ping) for this long means the socket is dead. */
+const STALE_MS = 40_000;
+/** Shown again after a while away: check sooner, since pings come every 15 s. */
+const WAKE_STALE_MS = 20_000;
+const WATCH_MS = 5_000;
+
+/** The answer to POST /commands, /undo and /redo: the same change the socket broadcasts. */
+interface ChangeResult {
+  project: string;
+  entry: Entry;
+  timeline: Timeline;
+  undo: Entry | null;
+  redo: Entry | null;
+}
 
 class Live {
   connection = $state<Connection>("connecting");
@@ -56,6 +76,7 @@ class Live {
   #retryTimer: ReturnType<typeof setTimeout> | undefined;
   #stopped = false;
   #analysed = "";
+  #lastHeard = 0;
 
   start(): () => void {
     if (!hasToken()) {
@@ -64,11 +85,57 @@ class Live {
     }
     this.#stopped = false;
     this.#connect();
+    const watch = setInterval(() => this.#check(STALE_MS), WATCH_MS);
+    const wake = () => {
+      if (document.visibilityState === "visible") this.#check(WAKE_STALE_MS);
+    };
+    const online = () => this.#check(0);
+    // The browser knows it lost the network: say so now rather than after STALE_MS.
+    const offline = () => {
+      if (this.connection === "live") this.#reconnectNow();
+    };
+    document.addEventListener("visibilitychange", wake);
+    window.addEventListener("pageshow", wake);
+    window.addEventListener("online", online);
+    window.addEventListener("offline", offline);
     return () => {
       this.#stopped = true;
       clearTimeout(this.#retryTimer);
+      clearInterval(watch);
+      document.removeEventListener("visibilitychange", wake);
+      window.removeEventListener("pageshow", wake);
+      window.removeEventListener("online", online);
+      window.removeEventListener("offline", offline);
       this.#ws?.close();
     };
+  }
+
+  /** Replace a socket that has gone quiet, or retry now if we are already waiting to. */
+  #check(staleMs: number): void {
+    if (this.#stopped || this.connection === "refused" || this.connection === "no-token") return;
+    if (this.connection === "reconnecting") {
+      if (staleMs < STALE_MS) this.#reconnectNow();
+      return;
+    }
+    if (this.connection === "live" && performance.now() - this.#lastHeard > staleMs) this.#reconnectNow();
+  }
+
+  #reconnectNow(): void {
+    const old = this.#ws;
+    this.#ws = null;
+    if (old) {
+      old.onclose = null;
+      old.onmessage = null;
+      try {
+        old.close();
+      } catch {
+        /* already closed */
+      }
+    }
+    clearTimeout(this.#retryTimer);
+    this.#retries = 0;
+    this.connection = "reconnecting";
+    this.#connect();
   }
 
   #connect(): void {
@@ -77,6 +144,7 @@ class Live {
     let greeted = false;
 
     ws.onmessage = (ev) => {
+      this.#lastHeard = performance.now();
       let msg: ServerMessage;
       try {
         msg = JSON.parse(ev.data);
@@ -90,6 +158,7 @@ class Live {
         startMediaSession().catch(() => {});
         return;
       }
+      if (msg.type === "ping") return;
       this.#apply(msg);
     };
 
@@ -148,8 +217,9 @@ class Live {
       }
       case "change": {
         if (msg.project !== this.project) return;
-        // Versions arrive in order; ignore a repeat of one already seen.
-        if (this.timeline && msg.timeline.version < this.timeline.version) return;
+        // Versions arrive in order; ignore one already seen (the HTTP answer may have brought it first).
+        if (this.timeline && msg.timeline.version <= this.timeline.version) return;
+        const skipped = this.timeline && msg.timeline.version > this.timeline.version + 1 ? this.timeline.version : null;
         claude.saw(this.timeline, msg.entry, msg.timeline);
         this.timeline = msg.timeline;
         this.undo = msg.undo;
@@ -157,6 +227,7 @@ class Live {
         const feed = this.activity.filter((e) => e.version !== msg.entry.version);
         feed.push(msg.entry);
         this.activity = feed.length > FEED_LIMIT ? feed.slice(-FEED_LIMIT) : feed;
+        if (skipped !== null) this.#fillActivity(skipped);
         break;
       }
       case "media": {
@@ -195,7 +266,26 @@ class Live {
       .catch(() => {});
   }
 
-  // Actions. Each sends a request; the result arrives back over the socket.
+  /** Fetch activity entries a jump in versions skipped (an edit answered before the socket caught up). */
+  #fillActivity(since: number): void {
+    const project = this.project;
+    api<{ activity: Entry[] }>(`/activity?since=${since}`)
+      .then((r) => {
+        if (this.project !== project) return;
+        const seen = new Set(this.activity.map((e) => e.version));
+        const feed = [...this.activity, ...r.activity.filter((e) => !seen.has(e.version))];
+        feed.sort((a, b) => a.version - b.version);
+        this.activity = feed.length > FEED_LIMIT ? feed.slice(-FEED_LIMIT) : feed;
+      })
+      .catch(() => {});
+  }
+
+  /** Apply an edit's HTTP answer straight away; the socket's copy of it is then ignored. */
+  #applyResult(result: ChangeResult | null): void {
+    if (result && result.timeline && result.entry) this.#apply({ type: "change", ...result });
+  }
+
+  // Actions. Each sends a request; the result arrives back over the socket (edits also apply their answer).
 
   async #send<T>(path: string, body: unknown): Promise<T | null> {
     this.busy = true;
@@ -204,23 +294,42 @@ class Live {
       this.notice = null;
       return result;
     } catch (e) {
-      this.notice = e instanceof ApiError ? e.message : "The server didn't answer. Is start.bat still running?";
+      this.notice =
+        e instanceof ApiError
+          ? e.message
+          : "Cutroom didn't answer, so nothing was changed. Check that start.bat is still running, then try again.";
       return null;
     } finally {
       this.busy = false;
     }
   }
 
-  commands(commands: object[], label?: string) {
-    return this.#send<{ created: string[] }>("/commands", { by: "you", commands, ...(label ? { label } : {}) });
+  /** The project being edited goes with each edit, so it can't land on a project opened in the meantime. */
+  #here(): { project?: string } {
+    return this.project ? { project: this.project } : {};
   }
 
-  undoLast() {
-    return this.#send("/undo", { by: "you" });
+  async commands(commands: object[], label?: string) {
+    const result = await this.#send<ChangeResult & { created: string[] }>("/commands", {
+      by: "you",
+      commands,
+      ...(label ? { label } : {}),
+      ...this.#here(),
+    });
+    this.#applyResult(result);
+    return result;
   }
 
-  redoLast() {
-    return this.#send("/redo", { by: "you" });
+  async undoLast() {
+    const result = await this.#send<ChangeResult>("/undo", { by: "you", ...this.#here() });
+    this.#applyResult(result);
+    return result;
+  }
+
+  async redoLast() {
+    const result = await this.#send<ChangeResult>("/redo", { by: "you", ...this.#here() });
+    this.#applyResult(result);
+    return result;
   }
 
   retry(mediaId: string) {

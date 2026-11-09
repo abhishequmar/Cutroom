@@ -113,3 +113,18 @@ Checks on the full-size file:
 | Cropped 8K clip, export frame vs the same source frame cropped on the CPU | SSIM 0.985 (0.886 for the frame three earlier, where FFmpeg's own Quick Sync seek lands) |
 | Rotated 270° clip vs CPU reference | SSIM 0.973 (0.687 mirrored) |
 | Ducking: ducked export minus an export with ducking off | Identical (−inf dB) everywhere except 6.5–11.5 s; speech is at 6.74–10.93 s on the timeline, so the dip starts 0.2 s early and recovers over 0.6 s, as in the preview |
+
+## End-to-end check (M13)
+
+Run 2026-11-09 against a separate server (`CUTROOM_PROJECTS_DIR`, port 8766), with the dashboard driven in headless Edge (Playwright) and Claude's side through the real `cutroom-mcp` tools over HTTP. Footage: one 4K and two 8K DJI clips (one rotated 270°), a 1080p clip with speech (only one 4K clip exists, so it stands in for the second), and two songs.
+
+| Step | Result |
+|---|---|
+| 1–2. Import the folder from the dashboard's picker | 4 videos and 2 songs in the bin with progress; proxies and analysis done in about 2 min |
+| 3. Claude builds a 45-second travel cut | `list_media` (≈300 tokens), one `get_analysis` call for all four clips, one `edit_timeline`: 5 clips, 2 soundtracks, 29.97 fps, 45.0 s, one undo step. A first attempt ran a song past its end and was refused whole with a plain sentence. The dashboard showed it live with CLAUDE badges |
+| 4. By hand: reorder, trim, reframe to 9:16, mute M2, ducking on M1 | Each is a YOU entry in the activity feed (v2–v6); Undo and Redo of the ducking worked |
+| 5. Claude tightens it | Trimming your c1 and switching back to 16:9 were refused ("You set … by hand"); after reading the timeline Claude trimmed only its own clips: 42.5 → 37.9 s |
+| 6. Full-res still | `check_frame` on your 9:16 frame of the 8K clip: 2430×4320 px, enough for 2160×3840; matches the proxy crop (SSIM 0.97, 0.73 mirrored) |
+| 7. Export from the dashboard | 2160×3840, 1136 frames, 37.905 s (= the sequence), H.264 + AAC, 53 s of work (0.71×); the music dips about 12 dB at 23–27 s, under the speech; "Export finished" is in the Windows notification history |
+| 8. Test suites | Server 244 passed; dashboard svelte-check clean, vitest 58 passed |
+| Sleeping laptop | Dashboard offline for 45 s while Claude edited: "Reconnecting…" at once, back and showing the edit 0.5 s after the network returned |

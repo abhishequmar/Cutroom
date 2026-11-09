@@ -46,6 +46,10 @@ class MediaNotFound(StoreError):
     """An ID that isn't in the bin."""
 
 
+class ProjectChanged(StoreError):
+    """An edit meant for a project that is no longer the open one."""
+
+
 class Editor:
     def __init__(self, projects_dir: Path, tools: Tools | None = None) -> None:
         self.projects_dir = projects_dir
@@ -487,11 +491,11 @@ class Editor:
         return (await self.run_detailed(cmds, by, label))[0]
 
     async def run_detailed(
-        self, cmds: list[commands.AnyCommand], by: Who, label: str | None = None
+        self, cmds: list[commands.AnyCommand], by: Who, label: str | None = None, project: str | None = None
     ) -> tuple[HistoryEntry, list[str]]:
         """Run commands as one version; also return the IDs they created, in timeline order."""
         async with self._lock:
-            store = self.require_store()
+            store = self._expect(project)
             media = self.library.facts() if self.library else {}
             details: list[str] = []
 
@@ -515,9 +519,9 @@ class Editor:
             self._announce(store, entry)
             return entry, created
 
-    async def undo(self, by: Who, override: bool = False) -> HistoryEntry:
+    async def undo(self, by: Who, override: bool = False, project: str | None = None) -> HistoryEntry:
         async with self._lock:
-            store = self.require_store()
+            store = self._expect(project)
             target = store.can_undo()
             if target is not None:
                 self._guard(target, by, override, "undo")
@@ -525,15 +529,25 @@ class Editor:
             self._announce(store, entry)
             return entry
 
-    async def redo(self, by: Who, override: bool = False) -> HistoryEntry:
+    async def redo(self, by: Who, override: bool = False, project: str | None = None) -> HistoryEntry:
         async with self._lock:
-            store = self.require_store()
+            store = self._expect(project)
             target = store.can_redo()
             if target is not None:
                 self._guard(target, by, override, "redo")
             entry = await to_thread.run_sync(store.redo, by)
             self._announce(store, entry)
             return entry
+
+    def _expect(self, project: str | None) -> Store:
+        """The open store, refusing an edit meant for another project (someone switched in between)."""
+        store = self.require_store()
+        if project is not None and project != store.name:
+            raise ProjectChanged(
+                f"The open project is now '{store.name}', not '{project}': it was switched in the meantime. "
+                "Nothing was changed. Read the timeline again (or open the project you meant) before editing."
+            )
+        return store
 
     @staticmethod
     def _guard(target: HistoryEntry, by: Who, override: bool, verb: str) -> None:

@@ -31,7 +31,7 @@ server/              Python 3.12 via uv (pinned in server/.python-version)
                      library (media bin), jobs (prep queue), folders (import picker), media/ (probe, ffmpeg),
                      selection (dashboard selection), stills (full-res frame checks),
                      framing (fitting crops to the format), renders (export queue + runner), notify (Windows toasts),
-                     media/export (pure export commands and mix graph)
+                     media/export (pure export commands and mix graph), errors (validation errors as sentences)
   cutroom_mcp/       MCP server for Claude Code: connection (HTTP + token), server (tools), views
   tests/             pytest
 web/                 Svelte 5 + Vite 5 + TypeScript dashboard
@@ -62,6 +62,8 @@ start.bat
 
 # server only
 uv run --project server cutroom            # add --open to launch the browser
+# a separate session that leaves your projects and token alone (checks, demos)
+CUTROOM_PROJECTS_DIR=... CUTROOM_RUNTIME_DIR=... CUTROOM_PORT=8766 uv run --project server cutroom
 uv run --project server pytest
 
 # dashboard dev server with hot reload (proxies /api to the running server on :8765)
@@ -85,8 +87,9 @@ cd web && npm run build
 - **Exports:** `POST /renders {"by", "preset"?: "full"|"half"}` (202; queues the current version; 422 with no clips or a missing original) · `GET /renders` (newest first) · `POST /renders/{id}/cancel {"by"}` · `POST /renders/{id}/reveal` (shows the file in Explorer). WebSocket `renders` messages (`renders`, `jobs`) as they progress; `state` includes `renders`; `jobs.rendering` counts exports queued or running (`jobs.pending` and `jobs.current` are media only).
 - `GET /projects` · `POST /projects {"name", "format"?}` (creates and opens) · `POST /projects/open {"name"}`. The server opens the most recently edited project at startup.
 - Commands and undo from `claude` that touch something `setBy: "you"` (or undo your edit) are refused with 422 unless they send `"override": true`, which Claude sends only when the user asked.
-- Errors are `{"error": "<plain sentence>"}`: 422 refused command, 409 no project open, 404 unknown project.
-- WebSocket `/api/ws` sends `hello`, then `state` (project, timeline, last 50 activity entries, undo/redo), then a `change` per version (`entry`, `timeline`, `undo`, `redo`) in version order. Switching project sends a fresh `state`. Clients send nothing; edits go over HTTP.
+- Errors are `{"error": "<plain sentence>"}`: 422 refused command, 409 no project open or the project changed, 404 unknown project, 500 for a bug (also a sentence, logged). Validation errors are rewritten by `errors.py` ("Command 1 (add_clip): in must be 0 or more.").
+- `POST /commands`, `/undo` and `/redo` take an optional `project`; if another project is open now they are refused with 409 and nothing changes. The MCP server sends the project Claude last read; the dashboard sends the one it shows.
+- WebSocket `/api/ws` sends `hello`, then `state` (project, timeline, last 50 activity entries, undo/redo), then a `change` per version (`entry`, `timeline`, `undo`, `redo`) in version order, and `{"type": "ping"}` after 15 s of quiet. Switching project sends a fresh `state`. Clients send nothing; edits go over HTTP.
 
 ## MCP server (M6)
 
@@ -127,6 +130,14 @@ cd web && npm run build
 - **Drawn:** waveform for the in–out part (height follows volume), faint bar lines from the song's analysis, fade ramps, duck stripes where ducking applies, hatched red past the end of the video. Clip audio shows each clip's waveform. Clip trims also snap to the bars of audible songs.
 - **Inspector** for a picked song: soundtrack, start/end, part of the song, tempo and bar length, fade in/out, ducking amount (−6 to −24 dB), End with the video, Remove.
 - Debug: `cutroomPlayer.stats.music` has `levels` (gain per item), `duck` (depth at the playhead), `drift`, `voices`, `seeks`. Results of the live mix check are in `docs/benchmarks.md`.
+
+## Hardening (M13)
+
+- **Staying connected** (`live.svelte.ts`): the server pings quiet sockets every 15 s; the dashboard replaces a socket that has heard nothing for 40 s, checks again at once when the tab is shown (`visibilitychange`, `pageshow`) or the network returns (`online`), and shows "Reconnecting…" straight away on `offline`. Retries restart from 1 s. Playback pauses when the tab is hidden. Checked by taking headless Edge offline for 45 s while Claude edited: before, the dead socket kept saying "Live"; now it reconnects 0.5 s after the network is back and shows the edit.
+- **Edits never hang on a dead socket:** the HTTP answer to `/commands`, `/undo`, `/redo` is the same change the socket broadcasts, and the dashboard applies it straight away; the socket's copy is ignored (`version <=` check). A jump in versions fetches the skipped activity (`/activity?since=`).
+- **You and Claude:** the format has `setBy` too, so Claude can't switch away from a format you chose (or refit your frames that way) without `override`. Edits carry their project (above), so neither side edits a project the other just opened. A batch that touches anything of yours is refused whole, naming it.
+- **Token-light reading:** `list_media` says once what every video or song shares (`allVideos`, `allSongs`: size, fps, sound, prep, analysis); `get_analysis` takes several IDs (`{"items": [...]}`) and reports the contact sheet as one line until `contact_sheet=true` (then `columns` and `frames` only, with the image). Defaults and nulls stay out (`views.py`).
+- The full Verification from `docs/plan.md` was run end to end; results are in `docs/benchmarks.md`.
 
 ## Export (M12)
 
@@ -184,4 +195,4 @@ cd web && npm run build
 - [x] M10 Frame box
 - [x] M11 Soundtracks
 - [x] M12 Export
-- [ ] M13 Hardening
+- [x] M13 Hardening

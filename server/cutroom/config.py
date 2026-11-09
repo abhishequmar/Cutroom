@@ -13,8 +13,9 @@ DEV_PORT = 5173
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WEB_DIST = REPO_ROOT / "web" / "dist"
-RUNTIME_DIR = REPO_ROOT / ".runtime"
-PROJECTS_DIR = REPO_ROOT / "projects"
+# Both can be moved for a separate session (checks, demos) without touching your projects.
+RUNTIME_DIR = Path(os.environ.get("CUTROOM_RUNTIME_DIR") or REPO_ROOT / ".runtime")
+PROJECTS_DIR = Path(os.environ.get("CUTROOM_PROJECTS_DIR") or REPO_ROOT / "projects")
 
 
 def port_from_env() -> int:

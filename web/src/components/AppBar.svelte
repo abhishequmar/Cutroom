@@ -24,7 +24,8 @@
     return [...sizes].sort((a, b) => a[1] - b[1]).map(([label]) => label);
   });
 
-  const working = $derived(live.jobs ? live.jobs.pending + (live.jobs.current ? 1 : 0) : 0);
+  // `pending` already includes the item being worked on.
+  const working = $derived(live.jobs?.pending ?? 0);
 
   const connLabel = $derived(
     {

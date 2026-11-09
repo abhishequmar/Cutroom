@@ -7,12 +7,25 @@
   import FolderPicker from "./components/FolderPicker.svelte";
   import FrameCheck from "./components/FrameCheck.svelte";
   import { frameBox } from "./lib/framebox.svelte";
+  import { player } from "./lib/player/player.svelte";
   import Inspector from "./components/Inspector.svelte";
   import MediaBin from "./components/MediaBin.svelte";
   import TimelineView from "./components/TimelineView.svelte";
   import Viewer from "./components/Viewer.svelte";
 
-  onMount(() => live.start());
+  onMount(() => {
+    const stop = live.start();
+    // Leaving the tab (or the laptop sleeping) pauses playback: the audio clock stops while
+    // hidden, and coming back to a player that jumped or stalled is worse than a paused one.
+    const hidden = () => {
+      if (document.visibilityState === "hidden") player.pause();
+    };
+    document.addEventListener("visibilitychange", hidden);
+    return () => {
+      document.removeEventListener("visibilitychange", hidden);
+      stop();
+    };
+  });
 
   // Forget a selection that left the bin (project switch, or it was never there).
   $effect(() => {

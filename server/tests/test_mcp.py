@@ -96,11 +96,11 @@ def test_every_blueprint_tool_is_there(tools: Tools) -> None:
 def test_list_media(tools: Tools) -> None:
     media = tools("list_media")
     assert [v["id"] for v in media["videos"]] == ["v1", "v2"]
-    assert media["videos"][0] == {
-        "id": "v1", "name": "Beach.mp4", "duration": 10, "size": "3840x2160", "fps": 25, "sound": False,
-        "prep": "ready", "analysis": "waiting",
-    }  # fmt: skip
-    assert media["songs"][0]["id"] == "s1"
+    # What every video shares is said once.
+    assert media["allVideos"] == {"size": "3840x2160", "fps": 25, "sound": False, "prep": "ready", "analysis": "waiting"}
+    assert media["videos"][0] == {"id": "v1", "name": "Beach.mp4", "duration": 10}
+    assert media["songs"][0] == {"id": "s1", "name": "Song.mp3", "duration": 120, "prep": "ready", "analysis": "waiting"}
+    assert "allSongs" not in media  # one song: nothing to factor out
 
 
 def test_add_clip_reports_its_id_and_shows_on_the_timeline(tools: Tools, client: TestClient) -> None:
@@ -217,6 +217,37 @@ def test_analysis_not_ready_yet(tools: Tools) -> None:
     data = tools("get_analysis", media="v1")
     assert data["status"] == "waiting" and data["message"]
     assert "no media" in tools.error("get_analysis", media="v9")
+
+
+def test_analysis_of_several_clips_in_one_call(tools: Tools) -> None:
+    data = tools("get_analysis", media=["v1", "v2", "v1"])
+    assert [i["id"] for i in data["items"]] == ["v1", "v2"]
+
+
+def test_contact_sheet_is_one_line_until_asked_for() -> None:
+    from cutroom_mcp import views
+
+    data = {"id": "v1", "contactSheet": {"path": "C:/x/contact.jpg", "url": "/media/t/v1/contact.jpg", "columns": 4,
+                                         "frames": [[0.5, 1], [3.0, 2]]}}  # fmt: skip
+    assert views.analysis(dict(data), False)["contactSheet"] == "2 frames; pass contact_sheet=true to see them"
+    assert views.analysis(dict(data), True)["contactSheet"] == {"columns": 4, "frames": [[0.5, 1], [3.0, 2]]}
+
+
+def test_edits_after_the_user_switched_projects_are_refused(tools: Tools, client: TestClient) -> None:
+    tools("get_timeline")
+    tools("add_clip", source="v1", out_point=3)
+    client.post("/api/projects", json={"name": "reel"}, headers=H)  # the user switches in the dashboard
+    error = tools.error("add_clip", source="v1", out_point=3)
+    assert "now 'reel', not 'trip'" in error
+    assert "now 'reel'" in tools.error("undo")
+    tools("get_timeline")  # Claude reads the open project, then carries on there
+    assert "no video 'v1'" in tools.error("add_clip", source="v1", out_point=3)  # reel's bin is empty: refused by reel
+
+
+def test_claude_leaves_your_format(tools: Tools, client: TestClient) -> None:
+    client.post("/api/commands", json={"by": "you", "commands": [
+        {"type": "set_format", "aspect": "9:16", "width": 2160, "height": 3840}]}, headers=H)  # fmt: skip
+    assert "You set the format by hand" in tools.error("set_format", aspect="16:9")
 
 
 def test_queue_render_needs_clips(tools: Tools) -> None:

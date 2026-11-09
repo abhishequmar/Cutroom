@@ -77,11 +77,42 @@ def media_list(media: list[dict], overview: list[dict], jobs: dict) -> dict:
     for group in out.values():
         for r in group:
             del r["kind"]
+    # Say once what every item shares (frame rate, sound, prep state…) instead of on each row.
+    for key, group in (("allVideos", out["videos"]), ("allSongs", out["songs"])):
+        shared = _shared(group, ("size", "fps", "sound", "prep", "analysis"))
+        if shared:
+            out[key] = shared
+            for r in group:
+                for k in shared:
+                    r.pop(k, None)
     if jobs.get("pending"):
         out["jobsPending"] = jobs["pending"]
     if not jobs.get("ffmpeg", True):
         out["warning"] = "FFmpeg isn't installed, so media can't be prepared."
     return out
+
+
+def _shared(rows: list[dict], keys: tuple[str, ...]) -> dict:
+    """Values that every row (two or more) has in common."""
+    if len(rows) < 2:
+        return {}
+    out = {}
+    for k in keys:
+        values = {repr(r.get(k)) for r in rows}
+        if len(values) == 1 and rows[0].get(k) is not None:
+            out[k] = rows[0][k]
+    return out
+
+
+def analysis(data: dict, with_sheet: bool) -> dict:
+    """One item's analysis for Claude. The contact sheet is one line unless Claude asked to see it."""
+    sheet = data.get("contactSheet")
+    if sheet:
+        if with_sheet:
+            data["contactSheet"] = {"columns": sheet["columns"], "frames": sheet["frames"]}
+        else:
+            data["contactSheet"] = f"{len(sheet['frames'])} frames; pass contact_sheet=true to see them"
+    return data
 
 
 def timeline(t: dict, names: dict[str, str]) -> dict:
@@ -127,7 +158,7 @@ def timeline(t: dict, names: dict[str, str]) -> dict:
     return {
         "project": t["project"],
         "version": t["version"],
-        "format": t["format"],
+        "format": _drop_none(t["format"]),
         "duration": _r(pos),
         "sequence": seq,
         "clipAudio": _drop_none({"volume": clip_audio["volume"], "mute": clip_audio["mute"] or None, "setBy": clip_audio.get("setBy")}),

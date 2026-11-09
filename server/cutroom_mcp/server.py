@@ -38,12 +38,18 @@ How to work:
 - Crops are fractions (0–1) of the source frame. set_crop fits the frame to the sequence format.
 - Several changes that belong together (a first cut, a re-order, re-timing music) go in one
   edit_timeline call: one version, one undo step, all or nothing.
-- Anything with setBy "you" was set by the user by hand. Leave it alone; edits that touch it are
-  refused. Pass override=true only when the user asked you to change that specific thing.
+- Anything with setBy "you" was set by the user by hand, including the format. Leave it alone;
+  edits that touch it are refused. Pass override=true only when the user asked you to change
+  that specific thing.
+- If an edit is refused because the open project changed, the user switched projects in the
+  dashboard. Nothing was changed: call get_timeline and carry on there, or ask before opening
+  the other project again.
 - Read analysis before choosing takes: get_analysis gives transcripts, silences and scenes;
   ask for its contact sheet only when you need to see the shots. get_music_analysis gives
   tempo, bars and loud and quiet sections for placing and trimming songs.
 - If the user says "this" or "here", call get_selection for what they selected in the dashboard.
+- Export with queue_render only when the user says the edit is done; get_renders shows progress
+  and the file's path.
 """
 
 Id = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
@@ -65,21 +71,39 @@ class Frame(BaseModel):
 
 
 class Tracker:
-    """The last timeline version Claude has seen, to notice edits the user made in between."""
+    """The project and timeline version Claude last saw.
+
+    The version shows edits the user made in between. The project goes with every edit,
+    so an edit meant for one project is refused if the user has switched to another.
+    """
 
     def __init__(self) -> None:
         self.seen: int | None = None
+        self.project: str | None = None
         self._lock = threading.Lock()
 
-    def saw(self, version: int) -> None:
+    def saw(self, version: int, project: str | None = None) -> None:
         with self._lock:
+            if project is not None and project != self.project:
+                self.project, self.seen = project, version
+                return
             self.seen = version if self.seen is None else max(self.seen, version)
+
+    def opened(self, project: str, version: int) -> None:
+        with self._lock:
+            self.project, self.seen = project, version
+
+    def stamp(self, body: dict) -> dict:
+        if self.project is not None:
+            body["project"] = self.project
+        return body
 
 
 def build_server(conn: Connection | None = None) -> MCPServer:
     conn = conn or Connection()
     tracker = Tracker()
     mcp = MCPServer("cutroom", instructions=INSTRUCTIONS, log_level="WARNING")
+    mcp._cutroom_tracker = tracker  # type: ignore[attr-defined]  # for tests and scripts
 
     def tool(fn: F) -> F:
         """Register a tool whose server errors reach Claude as plain sentences."""
@@ -103,8 +127,8 @@ def build_server(conn: Connection | None = None) -> MCPServer:
         body: dict = {"by": "claude", "commands": commands}
         if label:
             body["label"] = label
-        result = conn.post("/commands", body)
-        tracker.saw(result["entry"]["version"])
+        result = conn.post("/commands", tracker.stamp(body))
+        tracker.saw(result["entry"]["version"], result.get("project"))
         return views.dumps({**views.change(result, user_changes), **(extra or {})})
 
     def command(type_: str, override: bool = False, **fields: Any) -> dict:
@@ -127,21 +151,29 @@ def build_server(conn: Connection | None = None) -> MCPServer:
 
     @tool
     def get_analysis(
-        media: Annotated[str, Field(description="Media ID from the bin, such as v3 (or a song, s1).")],
+        media: Annotated[
+            str | list[str],
+            Field(description="Media ID from the bin, such as v3, or several (['v1', 'v4']) to read them in one call."),
+        ],
         words: Annotated[bool, Field(description="Include word-by-word timings.")] = False,
         contact_sheet: Annotated[
             bool, Field(description="Also show the contact sheet: numbered frames, one per scene or stretch.")
         ] = False,
     ) -> Any:
         """A video's transcript, speech ranges, silences and scene cuts (seconds in the source). With contact_sheet, the image too; contactSheet.frames lists [seconds, scene] per numbered frame."""
-        data = conn.get(f"/media/{media}/analysis", words=str(words).lower())
-        sheet = data.get("contactSheet")
-        if contact_sheet and sheet:
-            return [views.dumps(data), Image(data=conn.media_bytes(sheet["url"]), format="jpeg")]
-        if sheet:
-            sheet.pop("frames", None)
-            data["contactSheet"] = {**sheet, "hint": "Pass contact_sheet=true to see it."}
-        return views.dumps(data)
+        ids = [media] if isinstance(media, str) else list(dict.fromkeys(media))
+        if not ids:
+            raise ToolError("Give at least one media ID")
+        texts: list[dict] = []
+        images: list[Any] = []
+        for media_id in ids:
+            data = conn.get(f"/media/{media_id}/analysis", words=str(words).lower())
+            sheet = data.get("contactSheet")
+            if contact_sheet and sheet:
+                images.append(Image(data=conn.media_bytes(sheet["url"]), format="jpeg"))
+            texts.append(views.analysis(data, contact_sheet))
+        text = views.dumps(texts[0] if isinstance(media, str) else {"items": texts})
+        return [text, *images] if images else text
 
     @tool
     def get_music_analysis(
@@ -155,7 +187,7 @@ def build_server(conn: Connection | None = None) -> MCPServer:
     def get_timeline() -> str:
         """The current edit: format, every clip in order with its timeline start/end and source in/out, clip audio, and each soundtrack with its songs. Call before each round of edits."""
         t = conn.get("/timeline")
-        tracker.saw(t["version"])
+        tracker.saw(t["version"], t.get("project"))
         return views.dumps(views.timeline(t, names()))
 
     @tool
@@ -364,8 +396,8 @@ def build_server(conn: Connection | None = None) -> MCPServer:
         return _history("redo", override)
 
     def _history(verb: str, override: bool) -> str:
-        result = conn.post(f"/{verb}", {"by": "claude", "override": override})
-        tracker.saw(result["entry"]["version"])
+        result = conn.post(f"/{verb}", tracker.stamp({"by": "claude", "override": override}))
+        tracker.saw(result["entry"]["version"], result.get("project"))
         return views.dumps(views.change(result, []))
 
     # Output
@@ -387,7 +419,7 @@ def build_server(conn: Connection | None = None) -> MCPServer:
     def queue_render(
         preset: Annotated[
             Literal["full", "half"] | None,
-            Field(description="full: the format's size (3840×2160 for 16:9), the default. half: 1080p-class, about 4× faster."),
+            Field(description="full: the format's size (3840×2160 for 16:9), the default. half: 1080p-class, a smaller file and somewhat quicker (decoding the originals takes most of the time)."),
         ] = None,
     ) -> str:
         """Add the final export, with the audio mix, to the background queue. Only when the user says the edit is done.
@@ -419,7 +451,7 @@ def build_server(conn: Connection | None = None) -> MCPServer:
     def open_project(name: str) -> str:
         """Open a project. The dashboard switches to it."""
         state = conn.post("/projects/open", {"name": name})
-        tracker.seen = state["timeline"]["version"]
+        tracker.opened(state["project"], state["timeline"]["version"])
         return views.dumps({"project": state["project"], "version": state["timeline"]["version"], "media": len(state["media"])})
 
     @tool
@@ -433,7 +465,7 @@ def build_server(conn: Connection | None = None) -> MCPServer:
             w, h = FORMAT_SIZES[aspect]
             body["format"] = {"aspect": aspect, "width": w, "height": h}
         state = conn.post("/projects", body)
-        tracker.seen = state["timeline"]["version"]
+        tracker.opened(state["project"], state["timeline"]["version"])
         return views.dumps({"project": state["project"], "version": state["timeline"]["version"]})
 
     @tool

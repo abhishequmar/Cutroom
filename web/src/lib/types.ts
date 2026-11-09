@@ -15,6 +15,7 @@ export interface Format {
   width: number;
   height: number;
   fps: number;
+  setBy?: Who | null;
 }
 
 export interface Clip {
@@ -196,6 +197,7 @@ export interface RendersMessage {
 
 export type ServerMessage =
   | { type: "hello"; version: string }
+  | { type: "ping" }
   | StateMessage
   | ChangeMessage
   | MediaMessage

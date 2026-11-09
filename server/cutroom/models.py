@@ -54,6 +54,8 @@ class Format(Model):
     width: int = Field(3840, gt=0, le=16384)
     height: int = Field(2160, gt=0, le=16384)
     fps: float = Field(25, gt=0, le=240)
+    # Who chose this format. Claude leaves a format you chose alone unless you ask.
+    set_by: Who | None = None
 
 
 class Clip(Model):
