@@ -20,13 +20,15 @@ from pathlib import Path
 
 from anyio import to_thread
 
-from . import commands, stills
+from . import commands, renders, stills
 from .hub import Client, Hub, Message
 from .jobs import JobQueue
 from .library import Analysis, Library, MediaItem, scan
 from .media import analysis, ffmpeg
+from .media import export
 from .media.ffmpeg import Tools
 from .media.probe import ProbeError
+from .renders import Exporter, Render, RenderBook
 from .models import Format, Timeline, Who, all_ids
 from .selection import Selection, resolve
 from .store import HistoryEntry, Store, StoreError, list_projects
@@ -51,7 +53,9 @@ class Editor:
         self.store: Store | None = None
         self.library: Library | None = None
         self.tools = tools
-        self.jobs = JobQueue(tools, self._job_update, self._job_analysed)
+        self._books: dict[Path, RenderBook] = {}
+        self.exporter = Exporter(tools, self._render_update, self.book)
+        self.jobs = JobQueue(tools, self._job_update, self._job_analysed, self.exporter.run)
         self._lock = asyncio.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._selection: Selection | None = None
@@ -62,7 +66,7 @@ class Editor:
         self._loop = loop
         self.jobs.start()
         if self.library is not None:
-            self.jobs.resume(self.library)
+            self._resume(self.library)
 
     def stop(self) -> None:
         self.jobs.stop()
@@ -95,7 +99,16 @@ class Editor:
         self.library = Library.open(store.root)
         self._selection = None
         if self._loop is not None:
-            self.jobs.resume(self.library)
+            self._resume(self.library)
+
+    def _resume(self, library: Library) -> None:
+        """Queue unfinished prep and analysis, then exports left queued or cut off by a restart."""
+        self.jobs.resume(library)
+        book = self.book(library.root)
+        for r in book.unfinished():
+            if r.status == "working":
+                book.update(r.id, status="queued", step=None, progress=0.0)
+            self.jobs.add_render(library, r.id)
 
     def _switch(self, store: Store) -> None:
         self._set_project(store)
@@ -119,7 +132,7 @@ class Editor:
         if store is None:
             return {
                 "project": None, "timeline": None, "activity": [], "undo": None, "redo": None,
-                "media": [], "jobs": self.jobs_summary(),
+                "media": [], "jobs": self.jobs_summary(), "renders": [],
             }  # fmt: skip
         history = store.history()
         return {
@@ -129,6 +142,7 @@ class Editor:
             **self._undo_redo(store),
             "media": self.media(),
             "jobs": self.jobs_summary(),
+            "renders": self.renders(),
         }
 
     def state_message(self) -> Message:
@@ -175,10 +189,13 @@ class Editor:
         return used
 
     def jobs_summary(self) -> dict:
+        """Media prep in progress. A running export shows in ``rendering``, not as media."""
         current = self.jobs.current
+        media = current is not None and self.jobs.current_task != "render"
         return {
             "pending": self.jobs.pending(),
-            "current": {"project": current[0], "media": current[1]} if current else None,
+            "current": {"project": current[0], "media": current[1]} if media and current else None,
+            "rendering": self.jobs.rendering(),
             "ffmpeg": self.tools is not None,
         }
 
@@ -375,6 +392,81 @@ class Editor:
             "url": f"{base}/{full.name}",
             "viewUrl": f"{base}/{view.name}",
         }
+
+    # Exports
+
+    def book(self, root: Path) -> RenderBook:
+        book = self._books.get(root)
+        if book is None:
+            book = self._books[root] = RenderBook(root)
+        return book
+
+    def renders(self) -> list[dict]:
+        if self.store is None:
+            return []
+        return [r.to_json_data() for r in self.book(self.store.root).all()]
+
+    async def queue_render(self, by: Who, preset: export.Preset | None) -> dict:
+        """Queue the export of the timeline as it is now."""
+        library = self.require_library()
+        store = self.require_store()
+        if self.tools is None:
+            raise StoreError("FFmpeg isn't installed or isn't on PATH, so Cutroom can't export")
+        t = store.timeline()
+        problems = await to_thread.run_sync(renders.check_sources, t, library)
+        if problems:
+            raise StoreError(" ".join(problems))
+        preset = preset or "full"
+        rate = export.frame_rate(t.format.fps)
+        frames = sum(s.frames for s in export.frame_spans(t, rate))
+        w, h = export.output_size(t.format, preset)
+        render = self.book(store.root).add(
+            version=t.version, preset=preset, by=by, width=w, height=h, fps=round(float(rate), 3),
+            duration=round(frames / float(rate), 3), clips=len(t.sequence),
+            songs=sum(len(tr.items) for tr in t.audio.soundtracks),
+        )  # fmt: skip
+        self.jobs.add_render(library, render.id)
+        self._broadcast_renders(store.root)
+        return render.to_json_data()
+
+    def _render_of(self, render_id: str) -> tuple[RenderBook, Render]:
+        store = self.require_store()
+        book = self.book(store.root)
+        render = book.get(render_id)
+        if render is None:
+            raise MediaNotFound(f"There is no export {render_id!r}")
+        return book, render
+
+    def cancel_render(self, render_id: str) -> dict:
+        book, render = self._render_of(render_id)
+        if render.status not in ("queued", "working"):
+            raise StoreError(f"Export {render_id} has already {'finished' if render.status == 'done' else render.status}")
+        self.exporter.request_cancel(book.root, render_id)
+        if not self.jobs.cancel_current(book.root, render_id) and render.status == "queued":
+            # Not running yet: mark it now; the queue skips it when its turn comes.
+            render = book.update(render_id, status="cancelled", step=None, finished_at=renders._now())
+            self._broadcast_renders(book.root)
+        return render.to_json_data()
+
+    def reveal_render(self, render_id: str) -> dict:
+        _, render = self._render_of(render_id)
+        if render.status != "done" or not render.path or not Path(render.path).is_file():
+            raise StoreError("That export's file isn't there any more")
+        renders.reveal(Path(render.path))
+        return render.to_json_data()
+
+    def _render_update(self, root: Path, render: Render) -> None:
+        """Called on the job thread; hand the update to the event loop."""
+        if self._loop is None or self._loop.is_closed():
+            return
+        self._loop.call_soon_threadsafe(self._broadcast_renders, root)
+
+    def _broadcast_renders(self, root: Path) -> None:
+        msg = {
+            "type": "renders", "project": root.name,
+            "renders": [r.to_json_data() for r in self.book(root).all()], "jobs": self.jobs_summary(),
+        }  # fmt: skip
+        self.hub.broadcast(msg, self.state_message)
 
     # Live clients
 

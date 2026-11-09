@@ -8,6 +8,8 @@ Order of work after an import:
 3. Proxies for anything bigger than 4K, since 8K is the slow case.
 4. Analysis of each video (transcript, scenes, contact sheet), once every proxy is
    made. Songs are analysed straight after their prep, since beats take seconds.
+5. Exports, when everything else is done ("runs when idle"), so ducking uses the
+   finished speech analysis. ``renders.Exporter`` does the work.
 
 Analysis runs as its own process (see ``media/analysis.py``). It is on by default;
 ``CUTROOM_ANALYSIS=off`` turns it off, ``CUTROOM_TRANSCRIBE=off`` skips speech-to-text,
@@ -37,8 +39,11 @@ from .media.ffmpeg import Cancelled, Encoder, FFmpegError, Runner, Tools
 
 log = logging.getLogger("cutroom.jobs")
 
-Task = Literal["thumb", "prep", "analyse"]
+Task = Literal["thumb", "prep", "analyse", "render"]
 Notify = Callable[[Library, MediaItem], None]
+Renderer = Callable[[Library, str, Runner], None]
+
+RENDER_PHASE = 4
 
 LARGE_PIXELS = 4096 * 2304
 PROGRESS_INTERVAL = 0.25
@@ -108,8 +113,11 @@ def _clean(*paths: Path) -> None:
 
 
 class JobQueue:
-    def __init__(self, tools: Tools | None, notify: Notify, analysed: Notify | None = None) -> None:
+    def __init__(
+        self, tools: Tools | None, notify: Notify, analysed: Notify | None = None, renderer: Renderer | None = None
+    ) -> None:
         self.tools = tools
+        self.renderer = renderer
         self.notify = notify
         # Called after an item's analysis is saved (the editor re-marks speech on clips).
         self.analysed = analysed
@@ -120,7 +128,9 @@ class JobQueue:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
-        self.current: tuple[str, str] | None = None  # (project, media id)
+        self.current: tuple[str, str] | None = None  # (project, media or render id)
+        self.current_task: Task | None = None
+        self._current_root: Path | None = None
 
     # Control
 
@@ -137,8 +147,13 @@ class JobQueue:
             self._thread.join(timeout=10)
 
     def pending(self) -> int:
+        """Media items waiting or in work (exports are counted by ``rendering``)."""
         with self._lock:
-            return len({(root, mid) for root, mid, _ in self._pending})
+            return len({(root, mid) for root, mid, task in self._pending if task != "render"})
+
+    def rendering(self) -> int:
+        with self._lock:
+            return sum(1 for _, _, task in self._pending if task == "render")
 
     def wait_idle(self, timeout: float = 60) -> bool:
         """Block until the queue is empty (for tests and scripts)."""
@@ -197,12 +212,27 @@ class JobQueue:
             self.add(library, item)
 
     def _put(self, library: Library, item: MediaItem, task: Task) -> None:
-        key = (library.root, item.id, task)
+        self._put_id(library, item.id, task, phase(item, task))
+
+    def _put_id(self, library: Library, job_id: str, task: Task, rank: int) -> None:
+        key = (library.root, job_id, task)
         with self._lock:
             if key in self._pending:
                 return
             self._pending.add(key)
-        self._queue.put(Job((phase(item, task), next(self._order)), library, item.id, task))
+        self._queue.put(Job((rank, next(self._order)), library, job_id, task))
+
+    def add_render(self, library: Library, render_id: str) -> None:
+        """Queue an export; it runs once nothing else is waiting."""
+        self._put_id(library, render_id, "render", RENDER_PHASE)
+
+    def cancel_current(self, root: Path, job_id: str) -> bool:
+        """Stop the running job if it is ``job_id`` of the project at ``root``."""
+        with self._lock:
+            if self._current_root == root and self.current is not None and self.current[1] == job_id:
+                self.runner.cancel()
+                return True
+            return False
 
     # Working
 
@@ -211,10 +241,15 @@ class JobQueue:
             job = self._queue.get()
             if self._stop.is_set():
                 break
-            self.current = (job.library.name, job.media_id)
-            self.runner.reset()
+            with self._lock:
+                self.current = (job.library.name, job.media_id)
+                self.current_task, self._current_root = job.task, job.library.root
+                self.runner.reset()
             try:
-                if job.task == "thumb":
+                if job.task == "render":
+                    if self.renderer:
+                        self.renderer(job.library, job.media_id, self.runner)
+                elif job.task == "thumb":
                     self._thumb(job.library, job.media_id)
                 elif job.task == "analyse":
                     self._analyse(job.library, job.media_id)
@@ -223,8 +258,9 @@ class JobQueue:
             except Exception:  # noqa: BLE001 - one bad file must not stop the queue
                 log.exception("Job failed: %s %s", job.media_id, job.task)
             finally:
-                self.current = None
                 with self._lock:
+                    self.current = None
+                    self.current_task = self._current_root = None
                     self._pending.discard((job.library.root, job.media_id, job.task))
 
     def _set(self, library: Library, media_id: str, save: bool = True, **fields: object) -> MediaItem:

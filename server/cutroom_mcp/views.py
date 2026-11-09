@@ -159,3 +159,16 @@ def change(result: dict, user_changes: list[dict]) -> dict:
             "Call get_timeline before your next edit and keep their changes."
         )
     return out
+
+
+def render(r: dict) -> dict:
+    """One export, compact: what Claude needs to report on it."""
+    out = {
+        "id": r["id"], "status": r["status"], "version": r["version"],
+        "size": f"{r['width']}x{r['height']}", "fps": r["fps"], "duration": _r(r["duration"]),
+        "progress": round(r["progress"], 2) if r["status"] == "working" else None,
+        "step": r.get("step"), "path": r.get("path"), "encoder": r.get("encoder"),
+        "note": r.get("note"), "error": r.get("error"),
+        "took": r.get("seconds"),
+    }  # fmt: skip
+    return _drop_none(out)

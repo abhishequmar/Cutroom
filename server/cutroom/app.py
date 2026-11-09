@@ -21,6 +21,7 @@ from .config import PROJECTS_DIR
 from .editor import Editor, MediaNotFound, NoProject
 from .folders import FolderError, list_folder, roots
 from .library import ANALYSIS_FILES, CACHE_DIR, SONG_FILES, VIDEO_FILES
+from .media.export import Preset
 from .media.ffmpeg import Tools
 from .models import ID_PATTERN, Format, Model, Who
 from .selection import Selection
@@ -80,7 +81,12 @@ class FrameRequest(Model):
 
 class RenderRequest(Model):
     by: Who
-    preset: str | None = None
+    # "full" is the format's size (3840×2160 for 16:9); "half" is 1080p-class and faster.
+    preset: Preset | None = None
+
+
+class RenderAction(Model):
+    by: Who = "you"
 
 
 class ImportRequest(Model):
@@ -267,10 +273,23 @@ def create_app(
     async def check_frame(body: FrameRequest) -> dict:
         return await editor.check_frame(body.clip, body.at)
 
-    @app.post("/api/renders")
-    def queue_render(body: RenderRequest) -> JSONResponse:
+    @app.get("/api/renders")
+    def list_renders() -> dict:
         editor.require_store()
-        return _error(501, "Export isn't built yet. It arrives with milestone M12.")
+        return {"renders": editor.renders(), "jobs": editor.jobs_summary()}
+
+    @app.post("/api/renders", status_code=202)
+    async def queue_render(body: RenderRequest) -> dict:
+        return await editor.queue_render(body.by, body.preset)
+
+    @app.post("/api/renders/{render_id}/cancel")
+    def cancel_render(render_id: str, body: RenderAction) -> dict:
+        return editor.cancel_render(render_id)
+
+    @app.post("/api/renders/{render_id}/reveal")
+    def reveal_render(render_id: str) -> dict:
+        """Show the finished file in Explorer."""
+        return editor.reveal_render(render_id)
 
     @app.post("/api/undo")
     async def undo(body: UndoRequest) -> dict:

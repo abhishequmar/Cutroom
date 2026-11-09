@@ -30,12 +30,13 @@ server/              Python 3.12 via uv (pinned in server/.python-version)
   cutroom/           FastAPI app: config, security, app, models, store, commands, editor, hub,
                      library (media bin), jobs (prep queue), folders (import picker), media/ (probe, ffmpeg),
                      selection (dashboard selection), stills (full-res frame checks),
-                     framing (fitting crops to the format)
+                     framing (fitting crops to the format), renders (export queue + runner), notify (Windows toasts),
+                     media/export (pure export commands and mix graph)
   cutroom_mcp/       MCP server for Claude Code: connection (HTTP + token), server (tools), views
   tests/             pytest
 web/                 Svelte 5 + Vite 5 + TypeScript dashboard
   src/lib/api.ts     token handling, fetch wrapper, media cookie (startMediaSession)
-  src/lib/live.svelte.ts  the server state mirrored over the WebSocket (state/change/media), reconnects, actions (by "you")
+  src/lib/live.svelte.ts  the server state mirrored over the WebSocket (state/change/media/renders), reconnects, actions (by "you")
   src/lib/ui.svelte.ts    dashboard-only state (bin tab, selected media, picked clip/song/soundtrack); format.ts, status.ts, peaks.ts are pure helpers
   src/lib/edit.ts    pure timeline-editing maths (drop index, ripple trim + snapping, what an edit changed), tested with vitest
   src/lib/claude.svelte.ts  highlights Claude's edits and holds the short "Claude is editing" lock
@@ -47,7 +48,7 @@ web/                 Svelte 5 + Vite 5 + TypeScript dashboard
                      mixer.ts (music voices on the same clock)
   src/components/    AppBar, MediaBin, FolderPicker, Viewer, CropBox, FrameCheck, Inspector, ActivityFeed,
                      TimelineView (reorder, trim, zoom), TrackHeads (M / Duck / volume), MusicLanes (songs),
-                     SongPanel (picked song in the Inspector)
+                     SongPanel (picked song in the Inspector), ExportPanel (export queue, from the app bar)
 projects/<name>/     user projects (gitignored)
 docs/                plan and blueprint
 .mcp.json            registers cutroom-mcp with Claude Code (stdio)
@@ -81,7 +82,7 @@ cd web && npm run build
 - **Analysis:** `GET /analysis` (one row per item: status, speech, scene count, opening words, tempo) · `GET /media/{id}/analysis?words=&beats=` (compact: transcript segments, speech ranges, silences, scenes, and `contactSheet` with an absolute `path` Claude can read plus `url` and `[seconds, scene]` per numbered frame; songs: tempo, bars, bar energy, loudest stretch, quiet sections). Not ready yet returns 200 with `status` and `message`. Each item carries `analysis: {status: waiting|working|ready|failed|off, step, progress, error, speech}`; `POST /media/{id}/retry` re-queues a failed analysis.
 - **Selection:** `PUT /selection {"clips"?, "songs"?, "range"?: {start, end}}` (the dashboard reports what you selected; kept in memory, cleared on project switch) · `GET /selection` resolves it against the timeline (timeline and source times, clips under the range).
 - **Frame check:** `POST /frame {"clip", "at"?}` (seconds into the clip, default its middle) pulls one still from the **original** with the crop applied, writes `cache/<id>/still-<clip>-<ms>.jpg` (+ `-view.jpg`, ≤1568 px), and reports `cropPixels`, `scale` against the format and a `warning` above 1.25×. Keeps the newest 12 per media item.
-- `POST /renders` answers 501 until M12.
+- **Exports:** `POST /renders {"by", "preset"?: "full"|"half"}` (202; queues the current version; 422 with no clips or a missing original) · `GET /renders` (newest first) · `POST /renders/{id}/cancel {"by"}` · `POST /renders/{id}/reveal` (shows the file in Explorer). WebSocket `renders` messages (`renders`, `jobs`) as they progress; `state` includes `renders`; `jobs.rendering` counts exports queued or running (`jobs.pending` and `jobs.current` are media only).
 - `GET /projects` · `POST /projects {"name", "format"?}` (creates and opens) · `POST /projects/open {"name"}`. The server opens the most recently edited project at startup.
 - Commands and undo from `claude` that touch something `setBy: "you"` (or undo your edit) are refused with 422 unless they send `"override": true`, which Claude sends only when the user asked.
 - Errors are `{"error": "<plain sentence>"}`: 422 refused command, 409 no project open, 404 unknown project.
@@ -92,7 +93,7 @@ cd web && npm run build
 - `cutroom_mcp` (MCP Python SDK **2.x**: `mcp.server.mcpserver.MCPServer`, not v1's FastMCP). Run by Claude Code from `.mcp.json`: `uv run --quiet --project server cutroom-mcp`, stdio.
 - Reads `.runtime/server.json` and `.runtime/token` (`CUTROOM_RUNTIME_DIR` overrides) and re-reads them after a refused or failed call, so restarting Cutroom doesn't need Claude Code restarted. Media files (contact sheets, stills) come over HTTP with the media cookie.
 - Every edit is sent as `by: "claude"`. Server errors reach Claude as tool errors with the server's sentence.
-- Tools: reading `list_media, get_analysis (words, contact_sheet), get_music_analysis (beats), get_timeline, get_activity, get_selection`; video `add_clip, move_clip, trim_clip, set_crop, remove_clip, set_format`; music `add_soundtrack, remove_soundtrack, place_music, move_music, trim_music, set_mix, set_ducking, remove_music`; `edit_timeline` (several commands, one undo step); `undo, redo`; `check_frame` (returns the still as an image), `queue_render`; `list_projects, open_project, create_project, import_media`. Write tools take `override` (only when the user asked).
+- Tools: reading `list_media, get_analysis (words, contact_sheet), get_music_analysis (beats), get_timeline, get_activity, get_selection`; video `add_clip, move_clip, trim_clip, set_crop, remove_clip, set_format`; music `add_soundtrack, remove_soundtrack, place_music, move_music, trim_music, set_mix, set_ducking, remove_music`; `edit_timeline` (several commands, one undo step); `undo, redo`; `check_frame` (returns the still as an image); export `queue_render (preset), get_renders, cancel_render`; `list_projects, open_project, create_project, import_media`. Write tools take `override` (only when the user asked).
 - Results are compact JSON (`views.py`): times rounded to 0.01 s, defaults left out. Write results give `version`, `did`, `created`, `duration`, and `userChangedFirst` when the user edited since Claude last read the timeline.
 - `set_crop` fits the frame to the format (`framing.snap_crop`): give `w` or `h` and the other follows; neither gives the largest centred frame; x/y default to centred and are kept inside the shot.
 - Tests (`tests/test_mcp.py`) drive the tools through the SDK's in-process client against the real app via `TestClient`.
@@ -120,19 +121,29 @@ cd web && npm run build
 
 - **Mixer** (`player/mixer.ts`): each song within 3 s of the playhead gets its own `<audio>` element streaming `audio.m4a` (nothing decoded whole), element → gain → output on the player's AudioContext. Each frame the player calls `mixer.update(t, running)`: songs under the playhead play and are nudged onto the clock like the videos (start past 40 ms, stop within 15 ms, seek past 0.3 s); upcoming ones wait cued, starting 0.2 s early at gain 0. While the video loads, songs pause.
 - **Levels** come from `desk.audio`, so a slider you are dragging, a mute in flight or Claude's change is heard on the next frame: song gain = fade × track volume (0 if muted) × ducking. Clip audio is the existing master gain, also read from the desk.
-- **Rules the export (M12) must match** (`mix.ts`): fades are linear; music past the end of the video also fades out over the last 2 s of the video; ducking lowers a track by `amountDb` under speech, where speech is each clip's analysis speech ranges mapped onto the timeline (whole clip when only its `speech` flag is known), gaps under 1 s bridged, dipping 0.2 s before the words and recovering over 0.6 s, interpolated in dB. **Nothing ducks while clip audio is muted or at 0.**
+- **Rules the export (M12) matches** (`mix.ts`): fades are linear; music past the end of the video also fades out over the last 2 s of the video; ducking lowers a track by `amountDb` under speech, where speech is each clip's analysis speech ranges mapped onto the timeline (whole clip when only its `speech` flag is known), gaps under 1 s bridged, dipping 0.2 s before the words and recovering over 0.6 s, interpolated in dB. **Nothing ducks while clip audio is muted or at 0.**
 - **Editing** (by `you`): track heads have M, Duck and a volume slider (sent as one `set_mix` on release) and × to remove a soundtrack; **+ Add soundtrack** in the timeline bar. Drag a song sideways to move it, up/down onto another soundtrack (dropping on an overlap is refused and shown red); its start or end snaps within 8 px to cuts, the playhead and other songs' edges, else whole frames. Drag its edges to trim: the start edge moves start and in-point together (`trim_music` + `move_music` in one edit, ordered so nothing overlaps in between, fades shortened if they no longer fit); edges stop at the file ends and neighbours and snap to the song's own bars too. Alt + ← → nudges 0.5 s (Shift: a frame), Alt + ↑ ↓ moves to the next soundtrack, Delete removes.
 - **Placing:** a song picked in the bin gets **Place at playhead on M…** in the Inspector: the picked soundtrack (click a lane or head), else the first, else a new one in the same edit (the client predicts the server's next `m` ID). If a song is in the way it goes after it.
 - **Drawn:** waveform for the in–out part (height follows volume), faint bar lines from the song's analysis, fade ramps, duck stripes where ducking applies, hatched red past the end of the video. Clip audio shows each clip's waveform. Clip trims also snap to the bars of audible songs.
 - **Inspector** for a picked song: soundtrack, start/end, part of the song, tempo and bar length, fade in/out, ducking amount (−6 to −24 dB), End with the video, Remove.
 - Debug: `cutroomPlayer.stats.music` has `levels` (gain per item), `duck` (depth at the playhead), `drift`, `voices`, `seeks`. Results of the live mix check are in `docs/benchmarks.md`.
 
+## Export (M12)
+
+- **Two passes, flat memory** (`media/export.py`, pure; `renders.py` runs it): one segment per clip from the original (trim, crop, scale, H.264, no B-frames, plus a WAV of its sound of exactly the same length), then a final pass that joins the segments by stream copy (concat demuxer), joins the clip sound, mixes every soundtrack and encodes AAC 256k. Segments go to `exports/.work/<id>/` and are deleted after; the film is `exports/<project>-v<version>-<W>x<H>.mp4` (never overwritten: `-2`, `-3`…), written as `.part.mp4` and renamed.
+- **Timing:** the export runs at the sequence's `format.fps` (29.97 → exactly 30000/1001). Clip boundaries are rounded to whole frames on the timeline (`frame_spans`), so length = frames / fps and cuts don't drift. A clip running to the very end of its file can come out a frame short; its sound is cut to match (`outpoint`). The format defaults to 25 fps; the Export panel warns when every clip shares another rate and offers to switch.
+- **Exact in-points on Quick Sync:** FFmpeg's own accurate seek is three frames early when Quick Sync decodes (DJI HEVC 10-bit). Segments seek with `-ss … -copyts -start_at_zero` and cut with a `trim` filter on the file's timestamps; this lands on the right frame on GPU and CPU.
+- **Picture:** Quick Sync decodes, crops and scales on the GPU (`vpp_qsv cx/cy/cw/ch/w/h`), `setparams` tags BT.709 (vpp_qsv otherwise writes "reserved" primaries). Rotated clips: the crop is mapped into stored orientation (`stored_crop`), cropped and scaled sideways, then turned upright on the CPU. A crop whose shape is more than 2 % off the format is fitted with black bars (`fit_inside`, same tolerance as `frame.ts`), never stretched. Bitrate 0.16 bits/pixel/frame (about 40 Mbit/s at 4K 29.97). If Quick Sync fails twice on a segment the whole export restarts on libx264 (segments must share an encoder to join by copy) and `note` says why. `CUTROOM_ENCODER=cpu|qsv` forces one.
+- **Sound** follows `mix.ts` exactly: each song is one `volume` expression of timeline time (fades × track volume × `pow(10, amountDb·depth/20)`, past-end fade), evaluated every 480 samples; tests evaluate the expressions in Python against a line-for-line port of `fadeGain`/`duckDepth`. Muted or silent tracks and songs starting after the video are left out. A limiter (−0.2 dBFS, latency-compensated) only catches peaks the sum pushes over full scale. Ducking uses the speech analysis available when the export runs.
+- **Queue:** renders run on the job queue (one job at a time, below-normal priority) after everything else is done, so ducking sees finished analyses. The record keeps the version it exports. Cancel kills FFmpeg; Cutroom stopping mid-export queues it again for the next start. Finished or failed exports show a Windows toast (PowerShell WinRT, click opens the file; `CUTROOM_NOTIFY=off`, tests set it).
+- **Dashboard:** **Export…** in the app bar opens the panel (Full / Half size, Queue export, the list with progress, Cancel, Show in folder); a chip shows "Exporting · N%" or "Export queued".
+
 ## Frame box (M10)
 
 - The Viewer has a **Frame** view (the whole shot, with the orange crop box over the clip under the playhead) and an **Output** view (the crop filling the format's frame, as the export shows it). Layout is `win` (what's visible) holding `pic` (the whole shot); both A/B videos live in `pic`, so Output view is only CSS on the proxy, nothing is re-encoded.
 - The box keeps the format's shape in pixels (`h = w · srcW / (srcH · outW/outH)`). Drag to move (the centre snaps to the middle within 8 px; Shift moves freely), drag a corner to resize from the opposite corner, double-click for the largest frame, arrow keys nudge 1 % (Shift 5 %) and a run of presses is sent as one edit. Each drag sends one `set_crop` by `you`; the box draws the draft until that version arrives, like the timeline's `pending`.
 - **Format** buttons send `set_format` with the 4K-class sizes. The server refits every clip's crop to the new shape keeping its centre and zoom (`framing.refit`), so 16:9 → 9:16 → 16:9 comes back to the same frame unless it hit the edge of the shot. `setBy` is left as it was. `add_clip` without a crop gets the largest centred frame of the format (`framing.full_crop`). Commands get each source's upright size from `library.facts()`.
-- A crop whose shape doesn't match the format is shown with bars in Output view; M12 should do the same (fit, not stretch).
+- A crop whose shape doesn't match the format is shown with bars in Output view; the export does the same (fit, not stretch).
 - Sharpness: `scale = max(outW / cropPxW, outH / cropPxH)`, soft above 1.25× (same as `stills.SOFT_SCALE`). Shown in the Inspector and as an UPSCALED badge on the stage. **Check full-res frame** pulls a still at the playhead (when it's on that clip, else the clip's middle) and opens it with the report.
 - Checked on the sample: a crop made on the rotated 8K clip's proxy against the still from the original: SSIM 0.92 (0.70 for a mirrored control).
 
@@ -172,5 +183,5 @@ cd web && npm run build
 - [x] M9 Video timeline with reorder and trimming
 - [x] M10 Frame box
 - [x] M11 Soundtracks
-- [ ] M12 Export
+- [x] M12 Export
 - [ ] M13 Hardening

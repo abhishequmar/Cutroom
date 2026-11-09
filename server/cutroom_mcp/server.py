@@ -385,10 +385,28 @@ def build_server(conn: Connection | None = None) -> MCPServer:
 
     @tool
     def queue_render(
-        preset: Annotated[str | None, Field(description="Export preset; default the sequence format.")] = None,
+        preset: Annotated[
+            Literal["full", "half"] | None,
+            Field(description="full: the format's size (3840×2160 for 16:9), the default. half: 1080p-class, about 4× faster."),
+        ] = None,
     ) -> str:
-        """Add the final export, with the audio mix, to the background queue. Only when the user says the edit is done."""
-        return views.dumps(conn.post("/renders", {"by": "claude", "preset": preset}))
+        """Add the final export, with the audio mix, to the background queue. Only when the user says the edit is done.
+
+        It exports the timeline as it is now (later edits don't change it) from the original files, and runs once
+        nothing else is queued. Check on it with get_renders.
+        """
+        return views.dumps(views.render(conn.post("/renders", {"by": "claude", "preset": preset})))
+
+    @tool
+    def get_renders() -> str:
+        """Exports of this project, newest first: status, progress, and the file's path when done."""
+        data = conn.get("/renders")
+        return views.dumps({"renders": [views.render(r) for r in data["renders"]]})
+
+    @tool
+    def cancel_render(render: Annotated[str, Field(pattern=r"^r\d+$", description="Export ID, like r2.")]) -> str:
+        """Stop an export that is queued or running. Only when the user asks."""
+        return views.dumps(views.render(conn.post(f"/renders/{render}/cancel", {"by": "claude"})))
 
     # Projects and import
 

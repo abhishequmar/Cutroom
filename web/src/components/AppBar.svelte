@@ -2,8 +2,15 @@
   import { claude } from "../lib/claude.svelte";
   import { live } from "../lib/live.svelte";
   import { displaySize, resLabel } from "../lib/format";
+  import ExportPanel from "./ExportPanel.svelte";
 
   let creating = $state(false);
+  let exporting = $state(false);
+
+  /** The export in progress (or next in line), for the chip. */
+  const active = $derived(
+    live.renders.find((r) => r.status === "working") ?? [...live.renders].reverse().find((r) => r.status === "queued"),
+  );
   let newName = $state("");
 
   const sources = $derived.by(() => {
@@ -81,6 +88,15 @@
     {#if live.timeline}
       <span class="chip">Export · {live.timeline.format.width}×{live.timeline.format.height}</span>
     {/if}
+    {#if active?.status === "working"}
+      <button class="chip render" type="button" onclick={() => (exporting = true)}
+        >Exporting · {Math.round(active.progress * 100)}%</button
+      >
+    {:else if active}
+      <button class="chip render" type="button" onclick={() => (exporting = true)}
+        >Export queued · runs when idle</button
+      >
+    {/if}
     {#if working > 0}
       <span class="chip busy">Preparing · {working} {working === 1 ? "file" : "files"}</span>
     {/if}
@@ -106,7 +122,15 @@
       title={live.redo ? `Redo: ${live.redo.label}` : "Nothing to redo"}
       onclick={() => live.redoLast()}>Redo</button
     >
-    <button class="btn primary" type="button" disabled title="Export isn't built yet">Queue final render</button>
+    <div class="export">
+      <button
+        class="btn primary"
+        type="button"
+        aria-expanded={exporting}
+        onclick={() => (exporting = !exporting)}>Export…</button
+      >
+      {#if exporting}<ExportPanel onclose={() => (exporting = false)} />{/if}
+    </div>
   </div>
 </header>
 
@@ -166,6 +190,18 @@
     border: 1px solid var(--line);
     color: var(--muted);
     white-space: nowrap;
+  }
+  button.chip {
+    cursor: pointer;
+    background: none;
+  }
+  .chip.render {
+    color: var(--claude);
+    border-color: var(--claude);
+    background: var(--claude-soft);
+  }
+  .export {
+    position: relative;
   }
   .chip.busy {
     color: var(--claude);

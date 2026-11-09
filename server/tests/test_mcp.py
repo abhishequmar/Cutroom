@@ -219,8 +219,18 @@ def test_analysis_not_ready_yet(tools: Tools) -> None:
     assert "no media" in tools.error("get_analysis", media="v9")
 
 
-def test_queue_render_says_export_is_not_built(tools: Tools) -> None:
-    assert "M12" in tools.error("queue_render")
+def test_queue_render_needs_clips(tools: Tools) -> None:
+    assert "no clips" in tools.error("queue_render")
+
+
+def test_queue_render_queues_the_current_version(tools: Tools, client: TestClient) -> None:
+    tools("add_clip", source="v1", in_point=1, out_point=4)
+    queued = tools("queue_render", preset="half")
+    assert queued["id"] == "r1" and queued["version"] == 1
+    assert queued["size"] == "1920x1080" and queued["duration"] == 3
+    renders = tools("get_renders")["renders"]
+    assert [r["id"] for r in renders] == ["r1"]
+    assert client.get("/api/renders", headers=H).json()["renders"][0]["by"] == "claude"
 
 
 def test_projects(tools: Tools) -> None:

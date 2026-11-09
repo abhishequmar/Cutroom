@@ -122,7 +122,40 @@ export interface MediaItem {
 export interface Jobs {
   pending: number;
   current: { project: string; media: string } | null;
+  /** Exports queued or running. */
+  rendering?: number;
   ffmpeg: boolean;
+}
+
+export type RenderPreset = "full" | "half";
+export type RenderStatus = "queued" | "working" | "done" | "failed" | "cancelled";
+
+/** An export (`server/cutroom/renders.py`). */
+export interface Render {
+  id: string;
+  version: number;
+  preset: RenderPreset;
+  by: Who;
+  status: RenderStatus;
+  step: string | null;
+  progress: number;
+  width: number;
+  height: number;
+  fps: number;
+  duration: number;
+  clips: number;
+  songs: number;
+  name: string | null;
+  path: string | null;
+  size: number | null;
+  encoder: string | null;
+  note: string | null;
+  error: string | null;
+  queuedAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  seconds: number | null;
+  speed: number | null;
 }
 
 export interface StateMessage {
@@ -134,6 +167,7 @@ export interface StateMessage {
   redo: Entry | null;
   media: MediaItem[];
   jobs: Jobs;
+  renders: Render[];
 }
 
 export interface ChangeMessage {
@@ -152,7 +186,20 @@ export interface MediaMessage {
   jobs: Jobs;
 }
 
-export type ServerMessage = { type: "hello"; version: string } | StateMessage | ChangeMessage | MediaMessage;
+export interface RendersMessage {
+  type: "renders";
+  project: string;
+  /** Newest first. */
+  renders: Render[];
+  jobs: Jobs;
+}
+
+export type ServerMessage =
+  | { type: "hello"; version: string }
+  | StateMessage
+  | ChangeMessage
+  | MediaMessage
+  | RendersMessage;
 
 export interface FolderListing {
   path: string | null;

@@ -10,7 +10,17 @@
 import { api, ApiError, hasToken, openSocket, startMediaSession } from "./api";
 import { claude } from "./claude.svelte";
 import { byMediaId, usage } from "./format";
-import type { Entry, ImportResult, Jobs, MediaItem, Overview, ServerMessage, Timeline } from "./types";
+import type {
+  Entry,
+  ImportResult,
+  Jobs,
+  MediaItem,
+  Overview,
+  Render,
+  RenderPreset,
+  ServerMessage,
+  Timeline,
+} from "./types";
 
 export type Connection = "connecting" | "live" | "reconnecting" | "refused" | "no-token";
 
@@ -28,6 +38,8 @@ class Live {
   redo = $state.raw<Entry | null>(null);
   media = $state.raw<Record<string, MediaItem>>({});
   jobs = $state.raw<Jobs | null>(null);
+  /** Exports of this project, newest first. */
+  renders = $state.raw<Render[]>([]);
   /** One line of analysis per media ID (tempo, opening words), fetched when analyses finish. */
   overview = $state.raw<Record<string, Overview>>({});
   /** The latest refused request, shown until dismissed or replaced. */
@@ -125,6 +137,7 @@ class Live {
         this.redo = msg.redo;
         this.media = Object.fromEntries(msg.media.map((m) => [m.id, m]));
         this.jobs = msg.jobs;
+        this.renders = msg.renders ?? [];
         if (switched || this.projects.length === 0) this.refreshProjects();
         if (switched) {
           this.overview = {};
@@ -153,6 +166,12 @@ class Live {
         for (const item of msg.items) next[item.id] = item;
         this.media = next;
         this.#refreshOverview();
+        break;
+      }
+      case "renders": {
+        this.jobs = msg.jobs;
+        if (msg.project !== this.project) return;
+        this.renders = msg.renders;
         break;
       }
     }
@@ -210,6 +229,18 @@ class Live {
 
   importPaths(paths: string[], recursive: boolean) {
     return this.#send<ImportResult>("/media/import", { paths, recursive });
+  }
+
+  queueRender(preset: RenderPreset) {
+    return this.#send<Render>("/renders", { by: "you", preset });
+  }
+
+  cancelRender(id: string) {
+    return this.#send<Render>(`/renders/${encodeURIComponent(id)}/cancel`, { by: "you" });
+  }
+
+  revealRender(id: string) {
+    return this.#send<Render>(`/renders/${encodeURIComponent(id)}/reveal`, {});
   }
 
   openProject(name: string) {

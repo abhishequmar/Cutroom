@@ -93,3 +93,23 @@ timeline once the 0.77 s gap is bridged). M1: a 40 s click bed with ducking at �
 Every change was heard on the next sample. Playing songs stayed within 16 ms of the master clock (one 10 s
 re-cue after a seek, corrected on the next frame). Drags by pointer: move snapped to the 6 s cut, a drop onto an
 occupied soundtrack was refused, start and end trims and Alt + → landed as single versions.
+
+## Export (M12)
+
+Measured 2026-11-09 on this laptop, Quick Sync, mains power. A 25 s sequence at 3840×2160, 29.97 fps: five clips from four DJI originals (4K; 8K cropped to 60 %; 8K rotated 270° and reframed to 16:9; 8K rotated 180°) and a 1920×1080 25 fps talking clip, with two soundtracks (M1 ducked −12 dB, running past the end; M2 with a fade-out).
+
+| | Full (3840×2160) | Half (1920×1080) |
+|---|---|---|
+| Time | **47.6 s** (0.53× real time) | 30.2 s (0.83×) |
+| File | 120 MB, H.264 High at 38 Mbit/s + AAC 256k | 31 MB |
+| Frames / length | 749 frames, 24.992 s, video and audio equal | same |
+
+The 8K HEVC decode dominates: the half-size export is only 1.6× faster.
+
+Checks on the full-size file:
+
+| Check | Result |
+|---|---|
+| Cropped 8K clip, export frame vs the same source frame cropped on the CPU | SSIM 0.985 (0.886 for the frame three earlier, where FFmpeg's own Quick Sync seek lands) |
+| Rotated 270° clip vs CPU reference | SSIM 0.973 (0.687 mirrored) |
+| Ducking: ducked export minus an export with ducking off | Identical (−inf dB) everywhere except 6.5–11.5 s; speech is at 6.74–10.93 s on the timeline, so the dip starts 0.2 s early and recovers over 0.6 s, as in the preview |
