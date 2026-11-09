@@ -28,12 +28,15 @@ A video editor that Claude Code drives. Claude edits a timeline through MCP tool
 start.bat            build dashboard if needed, start server, open browser
 server/              Python 3.12 via uv (pinned in server/.python-version)
   cutroom/           FastAPI app: config, security, app, models, store, commands, editor, hub,
-                     library (media bin), jobs (prep queue), folders (import picker), media/ (probe, ffmpeg)
+                     library (media bin), jobs (prep queue), folders (import picker), media/ (probe, ffmpeg),
+                     selection (dashboard selection), stills (full-res frame checks)
+  cutroom_mcp/       MCP server for Claude Code: connection (HTTP + token), server (tools), views, framing
   tests/             pytest
 web/                 Svelte 5 + Vite 5 + TypeScript dashboard
   src/lib/api.ts     token handling, fetch wrapper, media cookie (startMediaSession)
 projects/<name>/     user projects (gitignored)
 docs/                plan and blueprint
+.mcp.json            registers cutroom-mcp with Claude Code (stdio)
 ```
 
 ## Commands
@@ -55,15 +58,29 @@ cd web && npm run build
 ## Server API (all under `/api`, token required)
 
 - `POST /commands` `{"by": "you"|"claude"|"app", "commands": [{"type": "move_clip", ...}], "label"?}`: one or more commands applied as **one version and one undo step**. All or nothing. Command types live in `cutroom/commands.py`: `add_clip, move_clip, trim_clip, set_crop, remove_clip, set_format, add_soundtrack, remove_soundtrack, place_music, move_music, trim_music, remove_music, set_mix, set_ducking`. JSON fields are camelCase (`fadeIn`, `amountDb`); `set_mix` takes `track: "clipAudio"` for clip audio.
+- The result of `POST /commands` adds `created`: IDs the commands made (`c…`, `m…`, `i…`), in timeline order.
 - `POST /undo`, `POST /redo` `{"by", "override"?}` · `GET /timeline` · `GET /timeline/versions/{n}` · `GET /activity?since=N` · `GET /state`
 - **Media bin:** `GET /folders?path=` (import picker; no path = roots) · `POST /media/import {"paths": [files or folders], "recursive"?}` · `GET /media` · `GET /media/{id}` · `POST /media/{id}/retry`. Media IDs are `v1…` (video) and `s1…` (song); the timeline's `source` is a media ID, and `add_clip`/`place_music` check it exists, is the right kind, and that in/out fall inside the file (`out` defaults to the end).
 - **Prepared files** are served at `/media/<project>/<id>/<file>` (proxy.mp4, thumb.jpg, filmstrip.jpg, peaks.json, speech.wav; songs: audio.m4a, peaks.json). They need the media cookie, set by `POST /api/session` (HttpOnly, SameSite=Strict), because `<video>`/`<img>` can't send the token header. Each item's `files` lists the URLs that exist.
 - WebSocket also sends `media` messages (`items`, `jobs`) as prep progresses; `state` includes `media` and `jobs`.
 - **Analysis:** `GET /analysis` (one row per item: status, speech, scene count, opening words, tempo) · `GET /media/{id}/analysis?words=&beats=` (compact: transcript segments, speech ranges, silences, scenes, and `contactSheet` with an absolute `path` Claude can read plus `url` and `[seconds, scene]` per numbered frame; songs: tempo, bars, bar energy, loudest stretch, quiet sections). Not ready yet returns 200 with `status` and `message`. Each item carries `analysis: {status: waiting|working|ready|failed|off, step, progress, error, speech}`; `POST /media/{id}/retry` re-queues a failed analysis.
+- **Selection:** `PUT /selection {"clips"?, "songs"?, "range"?: {start, end}}` (the dashboard reports what you selected; kept in memory, cleared on project switch) · `GET /selection` resolves it against the timeline (timeline and source times, clips under the range).
+- **Frame check:** `POST /frame {"clip", "at"?}` (seconds into the clip, default its middle) pulls one still from the **original** with the crop applied, writes `cache/<id>/still-<clip>-<ms>.jpg` (+ `-view.jpg`, ≤1568 px), and reports `cropPixels`, `scale` against the format and a `warning` above 1.25×. Keeps the newest 12 per media item.
+- `POST /renders` answers 501 until M12.
 - `GET /projects` · `POST /projects {"name", "format"?}` (creates and opens) · `POST /projects/open {"name"}`. The server opens the most recently edited project at startup.
 - Commands and undo from `claude` that touch something `setBy: "you"` (or undo your edit) are refused with 422 unless they send `"override": true`, which Claude sends only when the user asked.
 - Errors are `{"error": "<plain sentence>"}`: 422 refused command, 409 no project open, 404 unknown project.
 - WebSocket `/api/ws` sends `hello`, then `state` (project, timeline, last 50 activity entries, undo/redo), then a `change` per version (`entry`, `timeline`, `undo`, `redo`) in version order. Switching project sends a fresh `state`. Clients send nothing; edits go over HTTP.
+
+## MCP server (M6)
+
+- `cutroom_mcp` (MCP Python SDK **2.x**: `mcp.server.mcpserver.MCPServer`, not v1's FastMCP). Run by Claude Code from `.mcp.json`: `uv run --quiet --project server cutroom-mcp`, stdio.
+- Reads `.runtime/server.json` and `.runtime/token` (`CUTROOM_RUNTIME_DIR` overrides) and re-reads them after a refused or failed call, so restarting Cutroom doesn't need Claude Code restarted. Media files (contact sheets, stills) come over HTTP with the media cookie.
+- Every edit is sent as `by: "claude"`. Server errors reach Claude as tool errors with the server's sentence.
+- Tools: reading `list_media, get_analysis (words, contact_sheet), get_music_analysis (beats), get_timeline, get_activity, get_selection`; video `add_clip, move_clip, trim_clip, set_crop, remove_clip, set_format`; music `add_soundtrack, remove_soundtrack, place_music, move_music, trim_music, set_mix, set_ducking, remove_music`; `edit_timeline` (several commands, one undo step); `undo, redo`; `check_frame` (returns the still as an image), `queue_render`; `list_projects, open_project, create_project, import_media`. Write tools take `override` (only when the user asked).
+- Results are compact JSON (`views.py`): times rounded to 0.01 s, defaults left out. Write results give `version`, `did`, `created`, `duration`, and `userChangedFirst` when the user edited since Claude last read the timeline.
+- `set_crop` fits the frame to the format (`framing.snap_crop`): give `w` or `h` and the other follows; neither gives the largest centred frame; x/y default to centred and are kept inside the shot.
+- Tests (`tests/test_mcp.py`) drive the tools through the SDK's in-process client against the real app via `TestClient`.
 
 ## Analysis (M5)
 
@@ -95,7 +112,7 @@ cd web && npm run build
 - [x] M3 Commands and live updates
 - [x] M4 Import and proxies
 - [x] M5 Analysis
-- [ ] M6 MCP server
+- [x] M6 MCP server
 - [ ] M7 Dashboard shell and media bin
 - [ ] M8 Player
 - [ ] M9 Video timeline with reorder and trimming

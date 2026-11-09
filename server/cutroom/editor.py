@@ -20,14 +20,15 @@ from pathlib import Path
 
 from anyio import to_thread
 
-from . import commands
+from . import commands, stills
 from .hub import Client, Hub, Message
 from .jobs import JobQueue
 from .library import Analysis, Library, MediaItem, scan
 from .media import analysis, ffmpeg
 from .media.ffmpeg import Tools
 from .media.probe import ProbeError
-from .models import Format, Timeline, Who
+from .models import Format, Timeline, Who, all_ids
+from .selection import Selection, resolve
 from .store import HistoryEntry, Store, StoreError, list_projects
 
 ACTIVITY_ON_CONNECT = 50
@@ -53,6 +54,7 @@ class Editor:
         self.jobs = JobQueue(tools, self._job_update, self._job_analysed)
         self._lock = asyncio.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._selection: Selection | None = None
 
     # Lifecycle
 
@@ -91,6 +93,7 @@ class Editor:
     def _set_project(self, store: Store) -> None:
         self.store = store
         self.library = Library.open(store.root)
+        self._selection = None
         if self._loop is not None:
             self.jobs.resume(self.library)
 
@@ -315,6 +318,64 @@ class Editor:
         msg = {"type": "media", "project": library.name, "items": [self.media_item(library, item)], "jobs": self.jobs_summary()}
         self.hub.broadcast(msg, self.state_message)
 
+    # Selection
+
+    def set_selection(self, selection: Selection) -> dict:
+        self.require_store()
+        self._selection = None if selection.empty else selection
+        return self.selection()
+
+    def selection(self) -> dict:
+        store = self.require_store()
+        names = {k: v[2] for k, v in (self.library.facts() if self.library else {}).items()}
+        return resolve(self._selection, store.timeline(), names)
+
+    # Frame check
+
+    async def check_frame(self, clip_id: str, at: float | None) -> dict:
+        """One full-resolution still of a clip's crop, from the original file."""
+        library = self.require_library()
+        t = self.timeline()
+        clip = t.clip(clip_id)
+        if clip is None:
+            raise commands.CommandError(f"There is no clip {clip_id!r} on the timeline")
+        item = library.get(clip.source)
+        if item is None or item.info is None or item.info.display_size is None:
+            raise StoreError(f"{clip.source} hasn't been read yet, so there is no frame to pull")
+        if self.tools is None:
+            raise StoreError("FFmpeg isn't installed or isn't on PATH, so Cutroom can't pull a frame")
+        src = Path(item.path)
+        if not src.is_file():
+            raise StoreError(f"The original of {item.name} isn't at {src} any more")
+        seconds = stills.source_time(clip, at)
+        folder = library.folder(item.id)
+        full = folder / stills.still_name(clip.id, seconds)
+        view = folder / stills.still_name(clip.id, seconds, view=True)
+        cmd = stills.still_command(self.tools, src, seconds, clip.crop, full, view)
+
+        def work() -> None:
+            folder.mkdir(parents=True, exist_ok=True)
+            stills.run(cmd)
+            stills.prune(folder)
+
+        try:
+            await to_thread.run_sync(work)
+        except (RuntimeError, OSError, TimeoutError) as exc:
+            raise StoreError(f"FFmpeg couldn't pull that frame: {exc}") from exc
+        base = f"/media/{library.name}/{item.id}"
+        return {
+            "clip": clip.id,
+            "source": item.id,
+            "name": item.name,
+            "at": round(seconds - clip.in_, 3),
+            "sourceTime": round(seconds, 3),
+            "crop": clip.crop.model_dump(),
+            **stills.report(item.info.display_size, clip.crop, t.format),
+            "path": str(full.resolve()),
+            "url": f"{base}/{full.name}",
+            "viewUrl": f"{base}/{view.name}",
+        }
+
     # Live clients
 
     async def connect(self) -> Client:
@@ -331,16 +392,25 @@ class Editor:
     async def run(
         self, cmds: list[commands.AnyCommand], by: Who, label: str | None = None
     ) -> HistoryEntry:
+        return (await self.run_detailed(cmds, by, label))[0]
+
+    async def run_detailed(
+        self, cmds: list[commands.AnyCommand], by: Who, label: str | None = None
+    ) -> tuple[HistoryEntry, list[str]]:
+        """Run commands as one version; also return the IDs they created, in timeline order."""
         async with self._lock:
             store = self.require_store()
             media = self.library.facts() if self.library else {}
             details: list[str] = []
 
             speech = self.library.speech() if self.library else {}
+            created: list[str] = []
 
             def change(t: Timeline) -> None:
+                before = set(all_ids(t))
                 details.extend(commands.run_all(t, cmds, by, media))
                 commands.mark_speech(t, speech)
+                created[:] = [i for i in all_ids(t) if i not in before]
 
             entry = await to_thread.run_sync(
                 lambda: store.apply(
@@ -351,7 +421,7 @@ class Editor:
                 )
             )
             self._announce(store, entry)
-            return entry
+            return entry, created
 
     async def undo(self, by: Who, override: bool = False) -> HistoryEntry:
         async with self._lock:

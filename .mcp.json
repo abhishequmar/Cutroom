@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "cutroom": {
+      "type": "stdio",
+      "command": "uv",
+      "args": ["run", "--quiet", "--project", "server", "cutroom-mcp"]
+    }
+  }
+}

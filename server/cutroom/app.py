@@ -23,7 +23,9 @@ from .folders import FolderError, list_folder, roots
 from .library import ANALYSIS_FILES, CACHE_DIR, SONG_FILES, VIDEO_FILES
 from .media.ffmpeg import Tools
 from .models import ID_PATTERN, Format, Model, Who
+from .selection import Selection
 from .security import WS_SUBPROTOCOL, SecurityMiddleware, media_cookie_header
+from .stills import is_still_name
 from .store import PROJECT_NAME, HistoryEntry, ProjectNotFound, StoreError
 
 PREPARED_NAMES = (
@@ -68,6 +70,17 @@ class NewProject(Model):
 
 class OpenProject(Model):
     name: str
+
+
+class FrameRequest(Model):
+    clip: str = Field(pattern=ID_PATTERN)
+    # Seconds into the clip (0 is its first frame); the middle when left out.
+    at: float | None = Field(None, ge=0)
+
+
+class RenderRequest(Model):
+    by: Who
+    preset: str | None = None
 
 
 class ImportRequest(Model):
@@ -223,7 +236,11 @@ def create_app(
 
     @app.get("/media/{project}/{media_id}/{name}")
     def media_file(project: str, media_id: str, name: str) -> Response:
-        if not (PROJECT_NAME.match(project) and re.match(ID_PATTERN, media_id) and name in PREPARED_NAMES):
+        if not (
+            PROJECT_NAME.match(project)
+            and re.match(ID_PATTERN, media_id)
+            and (name in PREPARED_NAMES or is_still_name(name))
+        ):
             return _error(404, "No such media file")
         path = projects_dir / project / CACHE_DIR / media_id / name
         if not path.is_file():
@@ -232,8 +249,28 @@ def create_app(
 
     @app.post("/api/commands")
     async def run_commands(body: CommandRequest) -> dict:
-        entry = await editor.run(body.commands, body.by, body.label)
-        return _result(entry)
+        entry, created = await editor.run_detailed(body.commands, body.by, body.label)
+        return {**_result(entry), "created": created}
+
+    # Selection, frame checks and export
+
+    @app.get("/api/selection")
+    def get_selection() -> dict:
+        return editor.selection()
+
+    @app.put("/api/selection")
+    def put_selection(body: Selection) -> dict:
+        """The dashboard reports what you have selected: clips, songs and/or a time range."""
+        return editor.set_selection(body)
+
+    @app.post("/api/frame")
+    async def check_frame(body: FrameRequest) -> dict:
+        return await editor.check_frame(body.clip, body.at)
+
+    @app.post("/api/renders")
+    def queue_render(body: RenderRequest) -> JSONResponse:
+        editor.require_store()
+        return _error(501, "Export isn't built yet. It arrives with milestone M12.")
 
     @app.post("/api/undo")
     async def undo(body: UndoRequest) -> dict:
