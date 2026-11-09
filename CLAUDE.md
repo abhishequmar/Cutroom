@@ -27,7 +27,7 @@ A video editor that Claude Code drives. Claude edits a timeline through MCP tool
 ```
 start.bat            build dashboard if needed, start server, open browser
 server/              Python 3.12 via uv (pinned in server/.python-version)
-  cutroom/           FastAPI app: config, security, app, models, store, (later) commands, jobs, media/
+  cutroom/           FastAPI app: config, security, app, models, store, commands, editor, hub, (later) jobs, media/
   tests/             pytest
 web/                 Svelte 5 + Vite 5 + TypeScript dashboard
   src/lib/api.ts     token handling + fetch wrapper
@@ -51,6 +51,15 @@ cd web && npm run check                    # svelte-check type checking
 cd web && npm run build
 ```
 
+## Server API (all under `/api`, token required)
+
+- `POST /commands` `{"by": "you"|"claude"|"app", "commands": [{"type": "move_clip", ...}], "label"?}`: one or more commands applied as **one version and one undo step**. All or nothing. Command types live in `cutroom/commands.py`: `add_clip, move_clip, trim_clip, set_crop, remove_clip, set_format, add_soundtrack, remove_soundtrack, place_music, move_music, trim_music, remove_music, set_mix, set_ducking`. JSON fields are camelCase (`fadeIn`, `amountDb`); `set_mix` takes `track: "clipAudio"` for clip audio.
+- `POST /undo`, `POST /redo` `{"by", "override"?}` · `GET /timeline` · `GET /timeline/versions/{n}` · `GET /activity?since=N` · `GET /state`
+- `GET /projects` · `POST /projects {"name", "format"?}` (creates and opens) · `POST /projects/open {"name"}`. The server opens the most recently edited project at startup.
+- Commands and undo from `claude` that touch something `setBy: "you"` (or undo your edit) are refused with 422 unless they send `"override": true`, which Claude sends only when the user asked.
+- Errors are `{"error": "<plain sentence>"}`: 422 refused command, 409 no project open, 404 unknown project.
+- WebSocket `/api/ws` sends `hello`, then `state` (project, timeline, last 50 activity entries, undo/redo), then a `change` per version (`entry`, `timeline`, `undo`, `redo`) in version order. Switching project sends a fresh `state`. Clients send nothing; edits go over HTTP.
+
 ## Conventions
 
 - Python: type hints everywhere, small modules, pure functions where possible so they are testable without FFmpeg.
@@ -62,7 +71,7 @@ cd web && npm run build
 
 - [x] M1 Setup: repo, uv project, Vite app, start.bat, security token
 - [x] M2 Timeline model and store
-- [ ] M3 Commands and live updates
+- [x] M3 Commands and live updates
 - [ ] M4 Import and proxies
 - [ ] M5 Analysis
 - [ ] M6 MCP server

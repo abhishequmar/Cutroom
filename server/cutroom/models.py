@@ -81,6 +81,7 @@ class Clip(Model):
 class TrackMix(Model):
     volume: float = Field(1.0, ge=0, le=1)
     mute: bool = False
+    set_by: Who | None = None
 
 
 class Duck(Model):

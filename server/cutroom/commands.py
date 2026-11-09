@@ -1,0 +1,579 @@
+"""Timeline commands: the only way you, Claude and the app change a timeline.
+
+Each command is a Pydantic model with a ``type`` tag. ``run(timeline, command, by)``
+edits the timeline in place and returns a plain-English label for the activity feed.
+Commands address clips, songs and tracks by ID, never by position.
+
+These functions don't save anything; ``Editor`` runs them through the store, which
+re-validates the whole timeline (crops, overlaps, track count) before saving.
+
+Claude leaves anything you set by hand alone: a command from ``claude`` that
+touches something with ``setBy: "you"`` is refused unless it says ``override: true``,
+which Claude sends only when you asked for that change.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import PurePath
+from typing import Annotated, Literal, Self, Union
+
+from pydantic import Field, TypeAdapter, model_validator
+
+from .models import (
+    ID_PATTERN,
+    MAX_SOUNDTRACKS,
+    Aspect,
+    Clip,
+    Crop,
+    Duck,
+    Format,
+    Model,
+    MusicItem,
+    Soundtrack,
+    Timeline,
+    Who,
+    next_id,
+)
+from .store import StoreError
+
+Id = Annotated[str, Field(pattern=ID_PATTERN)]
+Seconds = Annotated[float, Field(ge=0)]
+CLIP_AUDIO = "clipAudio"
+
+
+class CommandError(StoreError):
+    """A command that can't be applied, with a message fit for the activity feed."""
+
+
+class Command(Model):
+    # Set by Claude only when you asked it to change something you set by hand.
+    override: bool = False
+
+
+# Video
+
+
+class AddClip(Command):
+    """Put a clip from the bin on the video track, after or before another clip (default: at the end)."""
+
+    type: Literal["add_clip"]
+    source: str = Field(min_length=1)
+    in_: Seconds = Field(0.0, alias="in")
+    out: float = Field(gt=0)
+    after: Id | None = None
+    before: Id | None = None
+    crop: Crop | None = None
+
+    @model_validator(mode="after")
+    def _one_place(self) -> Self:
+        if self.after is not None and self.before is not None:
+            raise ValueError("give after or before, not both")
+        return self
+
+
+class MoveClip(Command):
+    """Move a clip to sit after or before another clip."""
+
+    type: Literal["move_clip"]
+    clip: Id
+    after: Id | None = None
+    before: Id | None = None
+
+    @model_validator(mode="after")
+    def _one_place(self) -> Self:
+        if (self.after is None) == (self.before is None):
+            raise ValueError("give exactly one of after or before")
+        return self
+
+
+class TrimClip(Command):
+    """Set a clip's in and/or out point inside its source file."""
+
+    type: Literal["trim_clip"]
+    clip: Id
+    in_: Seconds | None = Field(None, alias="in")
+    out: Seconds | None = None
+
+    @model_validator(mode="after")
+    def _something(self) -> Self:
+        if self.in_ is None and self.out is None:
+            raise ValueError("give in, out or both")
+        return self
+
+
+class SetCrop(Command):
+    """Set a clip's frame as fractions of the source frame. 0, 0, 1, 1 is the full frame."""
+
+    type: Literal["set_crop"]
+    clip: Id
+    x: float
+    y: float
+    w: float
+    h: float
+
+
+class RemoveClip(Command):
+    """Take a clip off the video track. The source stays in the bin."""
+
+    type: Literal["remove_clip"]
+    clip: Id
+
+
+class SetFormat(Command):
+    """Set the output format of the sequence."""
+
+    type: Literal["set_format"]
+    aspect: Aspect
+    width: int
+    height: int
+    fps: float | None = None
+
+
+# Music
+
+
+class AddSoundtrack(Command):
+    type: Literal["add_soundtrack"]
+
+
+class RemoveSoundtrack(Command):
+    type: Literal["remove_soundtrack"]
+    track: Id
+
+
+class PlaceMusic(Command):
+    """Put a song on a soundtrack at ``start`` seconds on the timeline."""
+
+    type: Literal["place_music"]
+    source: str = Field(min_length=1)
+    track: Id
+    start: Seconds
+    in_: Seconds = Field(0.0, alias="in")
+    out: float = Field(gt=0)
+    fade_in: Seconds = 0.0
+    fade_out: Seconds = 0.0
+
+
+class MoveMusic(Command):
+    """Move a song in time, to another soundtrack, or both."""
+
+    type: Literal["move_music"]
+    item: Id
+    track: Id | None = None
+    start: Seconds | None = None
+
+    @model_validator(mode="after")
+    def _something(self) -> Self:
+        if self.track is None and self.start is None:
+            raise ValueError("give track, start or both")
+        return self
+
+
+class TrimMusic(Command):
+    """Set which part of a song plays, and its fades. Its start on the timeline stays put."""
+
+    type: Literal["trim_music"]
+    item: Id
+    in_: Seconds | None = Field(None, alias="in")
+    out: Seconds | None = None
+    fade_in: Seconds | None = None
+    fade_out: Seconds | None = None
+
+    @model_validator(mode="after")
+    def _something(self) -> Self:
+        if all(v is None for v in (self.in_, self.out, self.fade_in, self.fade_out)):
+            raise ValueError("give in, out, fadeIn or fadeOut")
+        return self
+
+
+class RemoveMusic(Command):
+    type: Literal["remove_music"]
+    item: Id
+
+
+class SetMix(Command):
+    """Set a track's volume and/or mute. ``track`` is a soundtrack ID or ``clipAudio``."""
+
+    type: Literal["set_mix"]
+    track: Id
+    volume: float | None = Field(None, ge=0, le=1)
+    mute: bool | None = None
+
+    @model_validator(mode="after")
+    def _something(self) -> Self:
+        if self.volume is None and self.mute is None:
+            raise ValueError("give volume, mute or both")
+        return self
+
+
+class SetDucking(Command):
+    """Lower a soundtrack while someone in the clip audio is speaking."""
+
+    type: Literal["set_ducking"]
+    track: Id
+    on: bool | None = None
+    amount_db: float | None = Field(None, ge=-60, le=0)
+
+    @model_validator(mode="after")
+    def _something(self) -> Self:
+        if self.on is None and self.amount_db is None:
+            raise ValueError("give on, amountDb or both")
+        return self
+
+
+AnyCommand = Annotated[
+    Union[
+        AddClip,
+        MoveClip,
+        TrimClip,
+        SetCrop,
+        RemoveClip,
+        SetFormat,
+        AddSoundtrack,
+        RemoveSoundtrack,
+        PlaceMusic,
+        MoveMusic,
+        TrimMusic,
+        RemoveMusic,
+        SetMix,
+        SetDucking,
+    ],
+    Field(discriminator="type"),
+]
+
+command_adapter: TypeAdapter[AnyCommand] = TypeAdapter(AnyCommand)
+
+
+def parse(data: dict) -> AnyCommand:
+    return command_adapter.validate_python(data)
+
+
+# Applying
+
+
+def run(t: Timeline, cmd: AnyCommand, by: Who) -> str:
+    """Apply one command to ``t`` in place and return its activity label."""
+    handler = _HANDLERS[type(cmd)]
+    return handler(t, cmd, by)
+
+
+def _secs(x: float) -> str:
+    return f"{x:.2f}".rstrip("0").rstrip(".") + "s"
+
+
+def _clip_name(c: Clip) -> str:
+    return f"{PurePath(c.source).stem} ({c.id})"
+
+
+def _song_name(i: MusicItem) -> str:
+    return f"{PurePath(i.source).stem} ({i.id})"
+
+
+def _guard(set_by: Who | None, by: Who, override: bool, what: str) -> None:
+    if by == "claude" and set_by == "you" and not override:
+        raise CommandError(
+            f"You set {what} by hand, so Claude leaves it alone. "
+            "Send override: true only if the user asked for this change."
+        )
+
+
+def _clip(t: Timeline, clip_id: str) -> Clip:
+    c = t.clip(clip_id)
+    if c is None:
+        raise CommandError(f"There is no clip {clip_id!r} on the timeline")
+    return c
+
+
+def _track(t: Timeline, track_id: str) -> Soundtrack:
+    track = t.soundtrack(track_id)
+    if track is None:
+        raise CommandError(f"There is no soundtrack {track_id!r}")
+    return track
+
+
+def _item(t: Timeline, item_id: str) -> tuple[Soundtrack, MusicItem]:
+    found = t.music_item(item_id)
+    if found is None:
+        raise CommandError(f"There is no song {item_id!r} on any soundtrack")
+    return found
+
+
+def _index(t: Timeline, clip_id: str) -> int:
+    return next(i for i, c in enumerate(t.sequence) if c.id == clip_id)
+
+
+def _insert_at(t: Timeline, after: str | None, before: str | None) -> int:
+    if after is not None:
+        return _index(t, _clip(t, after).id) + 1
+    if before is not None:
+        return _index(t, _clip(t, before).id)
+    return len(t.sequence)
+
+
+def _check_free(track: Soundtrack, item: MusicItem) -> None:
+    """Refuse a song that would overlap another on the same soundtrack."""
+    for other in track.items:
+        if other.id == item.id:
+            continue
+        if item.start < other.end - 1e-6 and other.start < item.end - 1e-6:
+            raise CommandError(
+                f"{_song_name(item)} would overlap {_song_name(other)} on {track.id}, "
+                f"which runs {_secs(other.start)}–{_secs(other.end)}"
+            )
+
+
+def _add_clip(t: Timeline, cmd: AddClip, by: Who) -> str:
+    at = _insert_at(t, cmd.after, cmd.before)
+    clip = Clip(
+        id=next_id(t, "c"),
+        source=cmd.source,
+        in_=cmd.in_,
+        out=cmd.out,
+        crop=cmd.crop or Crop(),
+        set_by=by,
+    )
+    t.sequence.insert(at, clip)
+    if cmd.after is not None:
+        where = f"after {cmd.after}"
+    elif cmd.before is not None:
+        where = f"before {cmd.before}"
+    else:
+        where = "at the end"
+    return f"Added {_clip_name(clip)} {where}"
+
+
+def _move_clip(t: Timeline, cmd: MoveClip, by: Who) -> str:
+    clip = _clip(t, cmd.clip)
+    _guard(clip.set_by, by, cmd.override, _clip_name(clip))
+    anchor = cmd.after or cmd.before
+    if anchor == clip.id:
+        raise CommandError(f"Can't move {clip.id} relative to itself")
+    t.sequence.remove(clip)
+    t.sequence.insert(_insert_at(t, cmd.after, cmd.before), clip)
+    clip.set_by = by
+    return f"Moved {_clip_name(clip)} {'after' if cmd.after else 'before'} {anchor}"
+
+
+def _trim_clip(t: Timeline, cmd: TrimClip, by: Who) -> str:
+    clip = _clip(t, cmd.clip)
+    _guard(clip.set_by, by, cmd.override, _clip_name(clip))
+    new_in = clip.in_ if cmd.in_ is None else cmd.in_
+    new_out = clip.out if cmd.out is None else cmd.out
+    if new_out <= new_in:
+        raise CommandError(
+            f"{_clip_name(clip)} would end ({_secs(new_out)}) before it starts ({_secs(new_in)})"
+        )
+    clip.in_, clip.out = new_in, new_out
+    clip.set_by = by
+    return f"Trimmed {_clip_name(clip)} to {_secs(new_in)}–{_secs(new_out)} of the source"
+
+
+def _set_crop(t: Timeline, cmd: SetCrop, by: Who) -> str:
+    clip = _clip(t, cmd.clip)
+    _guard(clip.set_by, by, cmd.override, _clip_name(clip))
+    try:
+        crop = Crop(x=cmd.x, y=cmd.y, w=cmd.w, h=cmd.h)
+    except ValueError as exc:
+        raise CommandError(f"Can't frame {clip.id} like that: {_first_error(exc)}") from exc
+    clip.crop = crop
+    clip.set_by = by
+    if crop == Crop():
+        return f"Reset the frame of {_clip_name(clip)}"
+    return f"Reframed {_clip_name(clip)} to {round(crop.w * 100)}% × {round(crop.h * 100)}% of the shot"
+
+
+def _remove_clip(t: Timeline, cmd: RemoveClip, by: Who) -> str:
+    clip = _clip(t, cmd.clip)
+    _guard(clip.set_by, by, cmd.override, _clip_name(clip))
+    t.sequence.remove(clip)
+    return f"Removed {_clip_name(clip)} from the timeline"
+
+
+def _set_format(t: Timeline, cmd: SetFormat, by: Who) -> str:
+    try:
+        t.format = Format(
+            aspect=cmd.aspect,
+            width=cmd.width,
+            height=cmd.height,
+            fps=t.format.fps if cmd.fps is None else cmd.fps,
+        )
+    except ValueError as exc:
+        raise CommandError(f"Can't use that format: {_first_error(exc)}") from exc
+    f = t.format
+    return f"Set the format to {f.aspect}, {f.width}×{f.height} at {f.fps:g} fps"
+
+
+def _add_soundtrack(t: Timeline, cmd: AddSoundtrack, by: Who) -> str:
+    if len(t.audio.soundtracks) >= MAX_SOUNDTRACKS:
+        raise CommandError(f"There are already {MAX_SOUNDTRACKS} soundtracks, the most a timeline can have")
+    track = Soundtrack(id=next_id(t, "m"), set_by=by)
+    t.audio.soundtracks.append(track)
+    return f"Added soundtrack {track.id}"
+
+
+def _remove_soundtrack(t: Timeline, cmd: RemoveSoundtrack, by: Who) -> str:
+    track = _track(t, cmd.track)
+    _guard(track.set_by, by, cmd.override, f"soundtrack {track.id}")
+    for item in track.items:
+        _guard(item.set_by, by, cmd.override, f"{_song_name(item)} on {track.id}")
+    t.audio.soundtracks.remove(track)
+    n = len(track.items)
+    songs = f" and its {n} song{'s' if n != 1 else ''}" if n else ""
+    return f"Removed soundtrack {track.id}{songs}"
+
+
+def _place_music(t: Timeline, cmd: PlaceMusic, by: Who) -> str:
+    track = _track(t, cmd.track)
+    try:
+        item = MusicItem(
+            id=next_id(t, "i"),
+            source=cmd.source,
+            start=cmd.start,
+            in_=cmd.in_,
+            out=cmd.out,
+            fade_in=cmd.fade_in,
+            fade_out=cmd.fade_out,
+            set_by=by,
+        )
+    except ValueError as exc:
+        raise CommandError(f"Can't place that song: {_first_error(exc)}") from exc
+    _check_free(track, item)
+    track.items.append(item)
+    track.items.sort(key=lambda i: i.start)
+    return f"Placed {_song_name(item)} on {track.id} at {_secs(item.start)}"
+
+
+def _move_music(t: Timeline, cmd: MoveMusic, by: Who) -> str:
+    source_track, item = _item(t, cmd.item)
+    _guard(item.set_by, by, cmd.override, _song_name(item))
+    target = source_track if cmd.track is None else _track(t, cmd.track)
+    if cmd.start is not None:
+        item.start = cmd.start
+    _check_free(target, item)
+    if target is not source_track:
+        source_track.items.remove(item)
+        target.items.append(item)
+    target.items.sort(key=lambda i: i.start)
+    item.set_by = by
+    where = f"to {target.id} at" if target is not source_track else "to"
+    return f"Moved {_song_name(item)} {where} {_secs(item.start)}"
+
+
+def _trim_music(t: Timeline, cmd: TrimMusic, by: Who) -> str:
+    track, item = _item(t, cmd.item)
+    _guard(item.set_by, by, cmd.override, _song_name(item))
+    try:
+        trimmed = MusicItem.model_validate(
+            {
+                **item.model_dump(),
+                **{
+                    k: v
+                    for k, v in {
+                        "in_": cmd.in_,
+                        "out": cmd.out,
+                        "fade_in": cmd.fade_in,
+                        "fade_out": cmd.fade_out,
+                    }.items()
+                    if v is not None
+                },
+                "set_by": by,
+            }
+        )
+    except ValueError as exc:
+        raise CommandError(f"Can't trim {_song_name(item)} like that: {_first_error(exc)}") from exc
+    _check_free(track, trimmed)
+    track.items[track.items.index(item)] = trimmed
+    parts = []
+    if cmd.in_ is not None or cmd.out is not None:
+        parts.append(f"to {_secs(trimmed.in_)}–{_secs(trimmed.out)} of the song")
+    if cmd.fade_in is not None or cmd.fade_out is not None:
+        parts.append(f"with fades of {_secs(trimmed.fade_in)} in and {_secs(trimmed.fade_out)} out")
+    return f"Trimmed {_song_name(trimmed)} {' '.join(parts)}"
+
+
+def _remove_music(t: Timeline, cmd: RemoveMusic, by: Who) -> str:
+    track, item = _item(t, cmd.item)
+    _guard(item.set_by, by, cmd.override, _song_name(item))
+    track.items.remove(item)
+    return f"Removed {_song_name(item)} from {track.id}"
+
+
+def _set_mix(t: Timeline, cmd: SetMix, by: Who) -> str:
+    if cmd.track == CLIP_AUDIO:
+        mix, name = t.audio.clip_audio, "clip audio"
+    else:
+        mix = _track(t, cmd.track)
+        name = f"soundtrack {mix.id}"
+    _guard(mix.set_by, by, cmd.override, name)
+    parts = []
+    if cmd.volume is not None:
+        mix.volume = cmd.volume
+        parts.append(f"set {name} to {round(cmd.volume * 100)}%")
+    if cmd.mute is not None:
+        mix.mute = cmd.mute
+        parts.append(f"{'muted' if cmd.mute else 'unmuted'} {name}")
+    mix.set_by = by
+    text = " and ".join(parts)
+    return text[0].upper() + text[1:]
+
+
+def _set_ducking(t: Timeline, cmd: SetDucking, by: Who) -> str:
+    track = _track(t, cmd.track)
+    _guard(track.set_by, by, cmd.override, f"soundtrack {track.id}")
+    track.duck = Duck(
+        on=track.duck.on if cmd.on is None else cmd.on,
+        amount_db=track.duck.amount_db if cmd.amount_db is None else cmd.amount_db,
+    )
+    track.set_by = by
+    if not track.duck.on:
+        return f"Turned off ducking on {track.id}"
+    return f"Set {track.id} to duck {track.duck.amount_db:g} dB under speech"
+
+
+def _first_error(exc: ValueError) -> str:
+    errors = getattr(exc, "errors", None)
+    if callable(errors):
+        msgs = [e["msg"].removeprefix("Value error, ") for e in errors()]
+        return "; ".join(msgs)
+    return str(exc)
+
+
+_HANDLERS: dict[type, Callable[[Timeline, object, Who], str]] = {
+    AddClip: _add_clip,
+    MoveClip: _move_clip,
+    TrimClip: _trim_clip,
+    SetCrop: _set_crop,
+    RemoveClip: _remove_clip,
+    SetFormat: _set_format,
+    AddSoundtrack: _add_soundtrack,
+    RemoveSoundtrack: _remove_soundtrack,
+    PlaceMusic: _place_music,
+    MoveMusic: _move_music,
+    TrimMusic: _trim_music,
+    RemoveMusic: _remove_music,
+    SetMix: _set_mix,
+    SetDucking: _set_ducking,
+}  # type: ignore[dict-item]
+
+
+def run_all(t: Timeline, cmds: list[AnyCommand], by: Who) -> list[str]:
+    """Apply several commands in order. If one fails, the caller discards the whole draft."""
+    labels = []
+    for n, cmd in enumerate(cmds, start=1):
+        try:
+            labels.append(run(t, cmd, by))
+        except CommandError as exc:
+            if len(cmds) == 1:
+                raise
+            raise CommandError(f"Step {n} ({cmd.type}): {exc}") from exc
+    return labels
+
+
+def summarise(labels: list[str], label: str | None = None) -> str:
+    """One activity line for a group of commands."""
+    if label:
+        return label
+    if len(labels) == 1:
+        return labels[0]
+    return f"{labels[0]}, and {len(labels) - 1} more edit{'s' if len(labels) > 2 else ''}"

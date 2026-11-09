@@ -39,6 +39,10 @@ class StoreError(Exception):
     """A request the store can't carry out, with a message fit for the activity feed."""
 
 
+class ProjectNotFound(StoreError):
+    pass
+
+
 class HistoryEntry(BaseModel):
     version: int
     kind: EntryKind
@@ -47,6 +51,8 @@ class HistoryEntry(BaseModel):
     at: str
     # For undo/redo: the edit version being undone or redone.
     target: int | None = None
+    # For an edit made of several commands: one line per command.
+    details: list[str] | None = None
 
 
 def check_project_name(name: str) -> str:
@@ -133,7 +139,7 @@ class Store:
         root = projects_dir / name
         history = cls._read_history(root)
         if not history:
-            raise StoreError(f"No project called {name!r}")
+            raise ProjectNotFound(f"No project called {name!r}")
         latest = history[-1].version
         timeline = cls._read_current(root, latest)
         return cls(root, timeline, history)
@@ -214,19 +220,27 @@ class Store:
     # Writing
 
     def apply(
-        self, change: Callable[[Timeline], Timeline | None], who: Who, label: str
+        self,
+        change: Callable[[Timeline], Timeline | None],
+        who: Who,
+        label: str | Callable[[], str],
+        details: list[str] | None = None,
     ) -> HistoryEntry:
         """Apply ``change`` to a copy of the current timeline and save it as the next version.
 
         ``change`` may edit the copy in place (returning None) or return a new timeline.
         It runs under the store lock, so it always sees the latest state. If it raises,
-        or the result is invalid, nothing is saved.
+        or the result is invalid, nothing is saved. ``label`` may be a callable, read
+        after ``change`` runs, for labels that depend on what the change did.
         """
         with self._lock:
             draft = self._timeline.model_copy(deep=True)
             result = change(draft)
             new = result if result is not None else draft
-            entry = HistoryEntry(version=self.version + 1, kind="edit", who=who, label=label, at=_now())
+            text = label() if callable(label) else label
+            entry = HistoryEntry(
+                version=self.version + 1, kind="edit", who=who, label=text, at=_now(), details=details
+            )
             self._commit(new, entry)
             self._undo.append(entry.version)
             self._redo.clear()
@@ -277,7 +291,7 @@ class Store:
             # Re-validate from plain data so in-place edits that skipped validation are caught.
             checked = Timeline.model_validate(data)
         except ValidationError as exc:
-            raise StoreError(_explain(exc)) from exc
+            raise StoreError(explain(exc)) from exc
         self._save(checked, entry)
 
     def _save(self, timeline: Timeline, entry: HistoryEntry) -> None:
@@ -292,7 +306,19 @@ class Store:
         self._history.append(entry)
 
 
-def _explain(exc: ValidationError) -> str:
+def list_projects(projects_dir: Path) -> list[str]:
+    """Project names, most recently edited first."""
+    if not projects_dir.is_dir():
+        return []
+    found = [
+        (p.stat().st_mtime, p.parent.name)
+        for p in projects_dir.glob(f"*/{HISTORY_FILE}")
+        if PROJECT_NAME.match(p.parent.name)
+    ]
+    return [name for _, name in sorted(found, reverse=True)]
+
+
+def explain(exc: ValidationError) -> str:
     """Turn Pydantic's errors into one readable line."""
     parts = []
     for err in exc.errors():

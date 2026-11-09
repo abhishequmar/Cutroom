@@ -34,6 +34,9 @@ def main(argv: list[str] | None = None) -> None:
         threading.Timer(1.0, webbrowser.open, args=(url,)).start()
 
     app = create_app(token=token, port=port, web_dist=WEB_DIST)
+    app.state.editor.open_latest()
+    if app.state.editor.store is not None:
+        print(f"Opened project {app.state.editor.store.name!r}")
     uvicorn.run(app, host=HOST, port=port, log_level="warning")
 
 

@@ -56,7 +56,7 @@ def test_blueprint_example_round_trips() -> None:
     data = t.to_json_data()
     assert data["sequence"][0]["in"] == 31.40
     assert data["sequence"][0]["setBy"] == "you"
-    assert data["audio"]["clipAudio"] == {"volume": 1.0, "mute": False}
+    assert data["audio"]["clipAudio"] == {"volume": 1.0, "mute": False, "setBy": None}
     assert data["audio"]["soundtracks"][0]["items"][0]["fadeIn"] == 0.5
     assert Timeline.model_validate(data) == t
 
