@@ -5,6 +5,8 @@
   import ActivityFeed from "./components/ActivityFeed.svelte";
   import AppBar from "./components/AppBar.svelte";
   import FolderPicker from "./components/FolderPicker.svelte";
+  import FrameCheck from "./components/FrameCheck.svelte";
+  import { frameBox } from "./lib/framebox.svelte";
   import Inspector from "./components/Inspector.svelte";
   import MediaBin from "./components/MediaBin.svelte";
   import TimelineView from "./components/TimelineView.svelte";
@@ -15,6 +17,12 @@
   // Forget a selection that left the bin (project switch, or it was never there).
   $effect(() => {
     if (ui.selected && !live.media[ui.selected]) ui.selected = null;
+  });
+
+  // A crop in flight or a still on screen belongs to the project it came from.
+  $effect(() => {
+    void live.project;
+    frameBox.reset();
   });
 
   $effect(() => {
@@ -58,6 +66,7 @@
     </div>
   </div>
   <FolderPicker />
+  <FrameCheck />
 {/if}
 
 <style>

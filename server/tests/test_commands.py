@@ -271,3 +271,56 @@ def test_models_unused_imports_stay_valid() -> None:
     assert isinstance(timeline().sequence[0], Clip)
     assert isinstance(timeline().audio.soundtracks[0], Soundtrack)
     assert isinstance(timeline().audio.soundtracks[0].items[0], MusicItem)
+
+
+# Framing follows the format
+
+UHD = (3840, 2160)
+MEDIA = {
+    "v1": ("video", 20.0, "Harbour", UHD),
+    "v2": ("video", 20.0, "Phone", (1080, 1920)),
+}
+
+
+def test_add_clip_frame_fills_the_format() -> None:
+    t = Timeline(project="trip")
+    run(t, parse({"type": "add_clip", "source": "v1"}), "you", MEDIA)
+    assert t.sequence[0].crop == Crop()  # 16:9 shot in a 16:9 format: the whole shot
+    run(t, parse({"type": "set_format", "aspect": "9:16", "width": 2160, "height": 3840}), "you", MEDIA)
+    run(t, parse({"type": "add_clip", "source": "v1"}), "you", MEDIA)
+    c = t.sequence[1].crop
+    assert (c.h, round(c.w, 4), round(c.x + c.w / 2, 4)) == (1.0, 0.3164, 0.5)
+
+
+def test_set_format_refits_every_frame_keeping_centre_and_zoom() -> None:
+    t = Timeline(project="trip")
+    run(t, parse({"type": "add_clip", "source": "v1", "crop": {"x": 0.5, "y": 0.5, "w": 0.5, "h": 0.5}}), "claude", MEDIA)
+    run(t, parse({"type": "add_clip", "source": "v2"}), "claude", MEDIA)
+    t.sequence[0].set_by = "you"
+    label = run(t, parse({"type": "set_format", "aspect": "9:16", "width": 2160, "height": 3840}), "claude", MEDIA)
+    assert label.endswith("and refitted 2 frames to it")
+    a, b = t.sequence[0].crop, t.sequence[1].crop
+    # Half-zoomed, centred at (0.75, 0.75): a half-height 9:16 frame around the same point.
+    assert (a.h, round(a.x + a.w / 2, 3), round(a.y + a.h / 2, 3)) == (0.5, 0.75, 0.75)
+    assert b == Crop()  # the phone shot is already 9:16
+    assert t.sequence[0].set_by == "you"  # your frame was followed, not replaced
+    run(t, parse({"type": "set_format", "aspect": "16:9", "width": 3840, "height": 2160}), "you", MEDIA)
+    assert t.sequence[0].crop == Crop(x=0.5, y=0.5, w=0.5, h=0.5)
+
+
+def test_set_format_same_shape_keeps_frames() -> None:
+    t = Timeline(project="trip")
+    run(t, parse({"type": "add_clip", "source": "v1", "crop": {"x": 0.1, "y": 0.1, "w": 0.5, "h": 0.4}}), "you", MEDIA)
+    label = run(t, parse({"type": "set_format", "aspect": "16:9", "width": 1920, "height": 1080}), "you", MEDIA)
+    assert "refitted" not in label
+    assert t.sequence[0].crop == Crop(x=0.1, y=0.1, w=0.5, h=0.4)
+
+
+def test_refit_clamps_inside_the_shot() -> None:
+    from cutroom.framing import refit
+
+    c = refit((3840, 2160), {"x": 0.9, "y": 0.0, "w": 0.1, "h": 0.1}, (3840, 2160), (2160, 3840))
+    assert c["x"] + c["w"] <= 1 and c["y"] >= 0
+    assert refit((3840, 2160), {"x": 0, "y": 0, "w": 1, "h": 1}, (3840, 2160), (2160, 2160)) == {
+        "x": 0.2188, "y": 0.0, "w": 0.5625, "h": 1.0,
+    }  # fmt: skip

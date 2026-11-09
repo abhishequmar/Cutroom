@@ -1,12 +1,18 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
+  import { claude } from "../lib/claude.svelte";
   import { live } from "../lib/live.svelte";
   import { ui } from "../lib/ui.svelte";
   import { displaySize, timecode } from "../lib/format";
+  import { frameLayout, outputLayout, sharpness, type Rect } from "../lib/frame";
+  import { frameBox } from "../lib/framebox.svelte";
   import { player } from "../lib/player/player.svelte";
   import { cuts, indexAt, segments, total } from "../lib/player/segments";
+  import type { Crop } from "../lib/types";
+  import CropBox from "./CropBox.svelte";
 
   const ASPECTS = ["16:9", "9:16", "1:1", "4:5"] as const;
+  const PROXY = [960, 540] as const;
 
   let a: HTMLVideoElement;
   let b: HTMLVideoElement;
@@ -23,6 +29,40 @@
     const m = currentMedia ?? still;
     return m ? displaySize(m) : null;
   });
+
+  // The frame box works on the clip under the playhead.
+  const clip = $derived(current ? live.timeline?.sequence.find((c) => c.id === current.id) : undefined);
+  const fmt = $derived(live.timeline?.format);
+  const out = $derived<[number, number]>(fmt ? [fmt.width, fmt.height] : [3840, 2160]);
+  const crop = $derived(clip ? frameBox.cropOf(clip) : null);
+  const output = $derived(frameBox.view === "output");
+  const editable = $derived(live.connection === "live" && !claude.locked && !live.busy);
+  const sharp = $derived(crop && size && fmt ? sharpness(size, crop, fmt) : null);
+  const proxySize = $derived(size && size[1] > size[0] ? [PROXY[1], PROXY[0]] : PROXY);
+
+  let sw = $state(0);
+  let sh = $state(0);
+  const layout = $derived.by(() => {
+    const whole = { left: 0, top: 0, width: sw, height: sh };
+    if (!size || !sw || !sh) return { win: whole, pic: whole };
+    if (output && crop) return outputLayout(sw, sh, size, crop, out);
+    return frameLayout(sw, sh, size);
+  });
+  const box = (r: Rect) => `left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px`;
+
+  function cropDrag(c: Crop) {
+    if (!clip) return;
+    if (ui.clip !== clip.id) ui.pickClip(clip.id, clip.source);
+    frameBox.drag(clip.id, c);
+  }
+
+  function cropDone(c: Crop | null) {
+    const id = frameBox.draft?.clip;
+    // Look the clip up again: the timeline may have moved on during the drag.
+    const target = id ? live.timeline?.sequence.find((x) => x.id === id) : undefined;
+    if (c && target) void frameBox.commit(target, c);
+    else frameBox.cancel();
+  }
 
   onMount(() => {
     const detach = player.attach(a, b);
@@ -90,36 +130,67 @@
 
 <section class="viewer" aria-label="Preview">
   <div class="vbar">
+    <div class="seg" role="group" aria-label="Viewer mode">
+      <button type="button" class:on={!output} aria-pressed={!output} title="The whole shot, with its frame" onclick={() => (frameBox.view = "frame")}
+        >Frame</button
+      >
+      <button type="button" class:on={output} aria-pressed={output} title="What the export shows" onclick={() => (frameBox.view = "output")}
+        >Output</button
+      >
+    </div>
     <span class="title">{currentMedia?.name ?? still?.name ?? "Preview"}</span>
     <div class="fmt">
       <span class="seg-label">Format</span>
       <div class="seg" role="group" aria-label="Sequence format">
         {#each ASPECTS as asp (asp)}
-          <button type="button" class:on={live.timeline?.format.aspect === asp} disabled title="Changing format comes with the frame box"
-            >{asp}</button
+          <button
+            type="button"
+            class:on={fmt?.aspect === asp}
+            aria-pressed={fmt?.aspect === asp}
+            disabled={!fmt || !editable}
+            title={claude.locked ? "Claude is editing" : `Make the sequence ${asp}. Every frame follows the new shape.`}
+            onclick={() => frameBox.setFormat(asp)}>{asp}</button
           >
         {/each}
       </div>
     </div>
   </div>
 
-  <div class="stage">
-    <!-- Two elements: one on screen, one waiting on the next clip's first frame. -->
-    <video bind:this={a} class:on={player.shown === 0 && segs.length > 0} preload="auto" playsinline disablepictureinpicture></video>
-    <video bind:this={b} class:on={player.shown === 1 && segs.length > 0} preload="auto" playsinline disablepictureinpicture></video>
+  <div class="stage" class:output bind:clientWidth={sw} bind:clientHeight={sh}>
+    <!-- win: what is visible (the output frame in Output view); pic: the whole shot, placed inside it. -->
+    <div class="win" style={box(layout.win)}>
+      <div class="pic" style={box(layout.pic)}>
+        <!-- Two elements: one on screen, one waiting on the next clip's first frame. -->
+        <video bind:this={a} class:on={player.shown === 0 && segs.length > 0} preload="auto" playsinline disablepictureinpicture></video>
+        <video bind:this={b} class:on={player.shown === 1 && segs.length > 0} preload="auto" playsinline disablepictureinpicture></video>
+        {#if segs.length > 0 && player.noProxy}
+          {#if currentMedia?.files.thumb}<img src={currentMedia.files.thumb} alt="" />{/if}
+        {:else if still?.files.thumb}
+          <img src={still.files.thumb} alt="" />
+        {/if}
+        {#if !output && crop && size}
+          <CropBox {crop} {size} {out} {editable} flash={!!clip && claude.flash.has(clip.id)} ondrag={cropDrag} ondone={cropDone} />
+        {/if}
+      </div>
+    </div>
 
     {#if segs.length > 0 && player.noProxy}
-      {#if currentMedia?.files.thumb}<img src={currentMedia.files.thumb} alt="" />{/if}
       <p class="msg small">The preview for this clip is still being made.</p>
     {:else if still?.files.thumb}
-      <img src={still.files.thumb} alt="" />
       <p class="msg small">Still from the original. Add clips to the timeline to play them.</p>
     {:else if segs.length === 0}
       <p class="msg">Import footage, then add clips to the timeline to play them here.</p>
     {/if}
 
-    <span class="badge">PROXY 960×540</span>
+    {#if output && fmt}
+      <span class="badge">OUTPUT {fmt.width}×{fmt.height}</span>
+    {:else}
+      <span class="badge">PROXY {proxySize[0]}×{proxySize[1]}</span>
+    {/if}
     {#if size}<span class="badge r">SOURCE {size[0]}×{size[1]}</span>{/if}
+    {#if sharp?.soft}
+      <span class="badge r2 soft">UPSCALED {sharp.scale.toFixed(2)}×</span>
+    {/if}
     {#if player.waiting}<span class="badge wait">LOADING</span>{/if}
   </div>
 
@@ -171,6 +242,7 @@
     gap: 8px;
   }
   .title {
+    flex: 1;
     font-size: 0.82rem;
     color: var(--muted);
     min-width: 0;
@@ -203,14 +275,29 @@
     overflow: hidden;
     display: grid;
     place-items: center;
+    user-select: none;
+  }
+  .win {
+    position: absolute;
+    overflow: hidden;
+  }
+  /* Output view outlines the export's frame, so bars from a crop of another shape read as part of it. */
+  .output .win {
+    background: #000;
+    outline: 1px solid rgba(255, 255, 255, 0.16);
+    outline-offset: -1px;
+  }
+  .pic {
+    position: absolute;
   }
   video,
-  .stage img {
+  .pic img {
     position: absolute;
     inset: 0;
     width: 100%;
     height: 100%;
     object-fit: contain;
+    pointer-events: none;
   }
   /* The standby stays decoded but invisible, so swapping it in shows a ready frame. */
   video {
@@ -229,10 +316,19 @@
     border-radius: 3px;
     background: rgba(3, 4, 8, 0.7);
     color: #e7e9ee;
+    pointer-events: none;
   }
-  .badge.r {
+  .badge.r,
+  .badge.r2 {
     left: auto;
     right: 8px;
+  }
+  .badge.r2 {
+    top: 30px;
+  }
+  .badge.soft {
+    background: var(--warn);
+    color: #16110a;
   }
   .badge.wait {
     top: auto;

@@ -217,11 +217,16 @@ class Library:
             out[media_id] = cached[1]
         return out
 
-    def facts(self) -> dict[str, tuple[MediaKind, float | None, str]]:
-        """What commands need to check sources: kind, duration and display name, by ID."""
+    def facts(self) -> dict[str, tuple[MediaKind, float | None, str, tuple[int, int] | None]]:
+        """What commands need: kind, duration, display name and frame size (upright), by ID."""
         with self._lock:
             return {
-                i.id: (i.kind, i.info.duration if i.info else None, Path(i.name).stem)
+                i.id: (
+                    i.kind,
+                    i.info.duration if i.info else None,
+                    Path(i.name).stem,
+                    i.info.display_size if i.info else None,
+                )
                 for i in self._items.values()
             }
 

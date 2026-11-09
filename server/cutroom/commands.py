@@ -20,6 +20,7 @@ from typing import Annotated, Literal, Self, Union
 
 from pydantic import Field, TypeAdapter, model_validator
 
+from . import framing
 from .media.analysis import speech_in
 from .media.probe import MediaKind
 from .models import (
@@ -48,8 +49,9 @@ class CommandError(StoreError):
     """A command that can't be applied, with a message fit for the activity feed."""
 
 
-# The media bin as commands see it: media ID -> (kind, duration or None, display name).
-Media = Mapping[str, tuple[MediaKind, float | None, str]]
+# The media bin as commands see it: media ID -> (kind, duration or None, display name,
+# frame size as shown (after rotation) or None).
+Media = Mapping[str, tuple[MediaKind, float | None, str, tuple[int, int] | None]]
 
 
 class _NoMedia(dict):
@@ -379,7 +381,7 @@ def _add_clip(t: Timeline, cmd: AddClip, by: Who, media: Media) -> str:
         source=cmd.source,
         in_=cmd.in_,
         out=out,
-        crop=cmd.crop or Crop(),
+        crop=cmd.crop or _fitting_crop(t, media, cmd.source),
         set_by=by,
     )
     t.sequence.insert(at, clip)
@@ -409,7 +411,7 @@ def _trim_clip(t: Timeline, cmd: TrimClip, by: Who, media: Media) -> str:
     _guard(clip.set_by, by, cmd.override, _clip_name(clip, media))
     new_in = clip.in_ if cmd.in_ is None else cmd.in_
     new_out = clip.out if cmd.out is None else cmd.out
-    duration = media.get(clip.source, (None, None, ""))[1]
+    duration = media.get(clip.source, (None, None, "", None))[1]
     _within(_clip_name(clip, media), new_in, new_out, duration)
     clip.in_, clip.out = new_in, new_out
     clip.set_by = by
@@ -437,7 +439,21 @@ def _remove_clip(t: Timeline, cmd: RemoveClip, by: Who, media: Media) -> str:
     return f"Removed {_clip_name(clip, media)} from the timeline"
 
 
+def _size(media: Media, source: str) -> tuple[int, int] | None:
+    fact = media.get(source)
+    return fact[3] if fact else None
+
+
+def _fitting_crop(t: Timeline, media: Media, source: str) -> Crop:
+    """The largest centred frame of the sequence's shape (the whole shot when its size isn't known)."""
+    size = _size(media, source)
+    if size is None:
+        return Crop()
+    return Crop(**framing.full_crop(size, (t.format.width, t.format.height)))
+
+
 def _set_format(t: Timeline, cmd: SetFormat, by: Who, media: Media) -> str:
+    old = (t.format.width, t.format.height)
     try:
         t.format = Format(
             aspect=cmd.aspect,
@@ -448,7 +464,21 @@ def _set_format(t: Timeline, cmd: SetFormat, by: Who, media: Media) -> str:
     except ValueError as exc:
         raise CommandError(f"Can't use that format: {_first_error(exc)}") from exc
     f = t.format
-    return f"Set the format to {f.aspect}, {f.width}×{f.height} at {f.fps:g} fps"
+    new = (f.width, f.height)
+    # Every frame follows the new shape, keeping its centre and zoom. Clips you framed
+    # by hand keep their setBy: this follows your frame rather than replacing it.
+    refitted = 0
+    if not framing.same_shape(old, new):
+        for clip in t.sequence:
+            size = _size(media, clip.source)
+            if size is None:
+                continue
+            clip.crop = Crop(**framing.refit(size, clip.crop.model_dump(), old, new))
+            refitted += 1
+    label = f"Set the format to {f.aspect}, {f.width}×{f.height} at {f.fps:g} fps"
+    if refitted:
+        label += f" and refitted {refitted} frame{'s' if refitted != 1 else ''} to it"
+    return label
 
 
 def _add_soundtrack(t: Timeline, cmd: AddSoundtrack, by: Who, media: Media) -> str:
@@ -534,7 +564,7 @@ def _trim_music(t: Timeline, cmd: TrimMusic, by: Who, media: Media) -> str:
         )
     except ValueError as exc:
         raise CommandError(f"Can't trim {_song_name(item, media)} like that: {_first_error(exc)}") from exc
-    _within(_song_name(item, media), trimmed.in_, trimmed.out, media.get(item.source, (None, None, ""))[1])
+    _within(_song_name(item, media), trimmed.in_, trimmed.out, media.get(item.source, (None, None, "", None))[1])
     _check_free(track, trimmed, media)
     track.items[track.items.index(item)] = trimmed
     parts = []

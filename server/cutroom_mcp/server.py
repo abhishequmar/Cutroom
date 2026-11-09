@@ -243,7 +243,7 @@ def build_server(conn: Connection | None = None) -> MCPServer:
         height: Annotated[int | None, Field(gt=0, le=16384)] = None,
         fps: Annotated[float | None, Field(gt=0, le=240)] = None,
     ) -> str:
-        """Set the output format. Width and height default to 4K-class sizes for the aspect (16:9 is 3840×2160, 9:16 is 2160×3840, 1:1 is 2160×2160, 4:5 is 2160×2700)."""
+        """Set the output format. Width and height default to 4K-class sizes for the aspect (16:9 is 3840×2160, 9:16 is 2160×3840, 1:1 is 2160×2160, 4:5 is 2160×2700). Every clip's frame is refitted to the new shape, keeping its centre and zoom."""
         dw, dh = FORMAT_SIZES[aspect]
         return edit([command("set_format", aspect=aspect, width=width or dw, height=height or dh, fps=fps)])
 

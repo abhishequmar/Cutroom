@@ -3,12 +3,39 @@
   import { live } from "../lib/live.svelte";
   import { ui } from "../lib/ui.svelte";
   import { bytes, codecLabel, displaySize, secs } from "../lib/format";
+  import { fullCrop, matchesShape, sameCrop, sharpness } from "../lib/frame";
+  import { frameBox } from "../lib/framebox.svelte";
+  import { player } from "../lib/player/player.svelte";
+  import { segments } from "../lib/player/segments";
 
   const item = $derived(ui.selected ? live.media[ui.selected] : undefined);
   const info = $derived(item?.info ?? null);
   const ov = $derived(item ? live.overview[item.id] : undefined);
   const uses = $derived(item ? (live.used.get(item.id) ?? []) : []);
   const size = $derived(item ? displaySize(item) : null);
+
+  // The clip picked on the timeline (or framed in the viewer), with its frame.
+  const clip = $derived(ui.clip ? live.timeline?.sequence.find((c) => c.id === ui.clip) : undefined);
+  const fmt = $derived(live.timeline?.format);
+  const crop = $derived(clip ? frameBox.cropOf(clip) : null);
+  const sharp = $derived(crop && size && fmt ? sharpness(size, crop, fmt) : null);
+  const editable = $derived(live.connection === "live" && !claude.locked && !live.busy);
+  const isFull = $derived(!!(crop && size && fmt && sameCrop(crop, fullCrop(size, [fmt.width, fmt.height]))));
+  const shapeOk = $derived(!crop || !size || !fmt || matchesShape(size, crop, [fmt.width, fmt.height]));
+  const pct = (x: number) => `${Math.round(x * 100)}%`;
+
+  function resetFrame() {
+    if (!clip || !size || !fmt) return;
+    void frameBox.commit(clip, fullCrop(size, [fmt.width, fmt.height]));
+  }
+
+  function checkFrame() {
+    if (!clip) return;
+    // The frame under the playhead when it is on this clip, else the clip's middle.
+    const seg = segments(live.timeline).find((s) => s.id === clip.id);
+    const inside = seg && player.time >= seg.start && player.time < seg.end;
+    void frameBox.checkFrame(clip.id, inside ? player.time - seg.start : undefined);
+  }
 
   const analysisText = $derived.by(() => {
     if (!item) return "";
@@ -39,12 +66,49 @@
     <p class="hint">Pick a clip or song in the bin to see its details.</p>
   {:else}
     <div class="phead">
-      <span>Selected {item.kind === "video" ? "clip" : "song"}</span>
-      {#if uses.length}<span class="who none">In use</span>{:else}<span class="who you">Unused</span>{/if}
+      {#if clip}
+        <span>Selected clip · {clip.id}</span>
+        {#if clip.setBy === "you"}<span class="who you">Set by you</span>
+        {:else if clip.setBy === "claude"}<span class="who claude">Set by Claude</span>
+        {:else}<span class="who none">Untouched</span>{/if}
+      {:else}
+        <span>Selected {item.kind === "video" ? "clip" : "song"}</span>
+        {#if uses.length}<span class="who none">In use</span>{:else}<span class="who you">Unused</span>{/if}
+      {/if}
     </div>
     <div class="ib">
       <div class="ititle">{item.name}</div>
       <div class="ifile" title={item.path}>{item.path}</div>
+
+      {#if clip && crop && fmt}
+        <dl class="kv">
+          <dt>Frame</dt>
+          <dd>
+            {#if isFull}Largest {fmt.aspect}<br />{/if}x {pct(crop.x)} · y {pct(crop.y)}<br />w {pct(crop.w)} · h {pct(crop.h)}
+          </dd>
+          {#if sharp}<dt>Frame in source</dt><dd>{sharp.pixels[0]} × {sharp.pixels[1]} px</dd>{/if}
+          <dt>Export</dt>
+          <dd>{fmt.width} × {fmt.height} · {fmt.aspect}</dd>
+        </dl>
+        {#if !shapeOk}
+          <div class="quality warn">This frame isn't {fmt.aspect}, so the export shows it with bars. Drag a corner or reset it to fill the frame.</div>
+        {:else if sharp?.soft}
+          <div class="quality warn">
+            Enlarged {sharp.scale.toFixed(2)}× at export, so it may look soft. Check a full-res frame before rendering.
+          </div>
+        {:else if sharp && sharp.scale <= 1.001}
+          <div class="quality ok">Sharp. The frame holds {(1 / sharp.scale).toFixed(2)}× the pixels the export needs.</div>
+        {:else if sharp}
+          <div class="quality ok">Enlarged {sharp.scale.toFixed(2)}× at export, little enough to stay sharp.</div>
+        {/if}
+        <div class="ibtns">
+          <button class="btn sm" type="button" disabled={!editable || !size || isFull} onclick={resetFrame}>Reset frame</button>
+          <button class="btn sm" type="button" disabled={!!frameBox.checking || live.connection !== "live"} onclick={checkFrame}
+            >{frameBox.checking === clip.id ? "Pulling a still…" : "Check full-res frame"}</button
+          >
+        </div>
+        <div class="sep" role="separator"></div>
+      {/if}
 
       <dl class="kv">
         {#if info}
@@ -161,6 +225,14 @@
   .quality.warn {
     background: var(--warn-soft);
     color: var(--warn);
+  }
+  .quality.ok {
+    background: var(--ok-soft);
+    color: var(--ok);
+  }
+  .sep {
+    border-top: 1px solid var(--line);
+    margin: 2px 0;
   }
   blockquote {
     margin: 0;

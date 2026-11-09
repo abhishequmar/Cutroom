@@ -29,8 +29,9 @@ start.bat            build dashboard if needed, start server, open browser
 server/              Python 3.12 via uv (pinned in server/.python-version)
   cutroom/           FastAPI app: config, security, app, models, store, commands, editor, hub,
                      library (media bin), jobs (prep queue), folders (import picker), media/ (probe, ffmpeg),
-                     selection (dashboard selection), stills (full-res frame checks)
-  cutroom_mcp/       MCP server for Claude Code: connection (HTTP + token), server (tools), views, framing
+                     selection (dashboard selection), stills (full-res frame checks),
+                     framing (fitting crops to the format)
+  cutroom_mcp/       MCP server for Claude Code: connection (HTTP + token), server (tools), views
   tests/             pytest
 web/                 Svelte 5 + Vite 5 + TypeScript dashboard
   src/lib/api.ts     token handling, fetch wrapper, media cookie (startMediaSession)
@@ -40,7 +41,8 @@ web/                 Svelte 5 + Vite 5 + TypeScript dashboard
   src/lib/claude.svelte.ts  highlights Claude's edits and holds the short "Claude is editing" lock
   src/lib/marks.ts   fetches scene/speech marks per video for trim snapping
   src/lib/player/    segments.ts (pure clip maths), clock.ts (AudioContext master clock), player.svelte.ts (A/B engine)
-  src/components/    AppBar, MediaBin, FolderPicker, Viewer, Inspector, ActivityFeed, TimelineView (reorder, trim, zoom)
+  src/components/    AppBar, MediaBin, FolderPicker, Viewer, CropBox, FrameCheck, Inspector, ActivityFeed,
+                     TimelineView (reorder, trim, zoom)
 projects/<name>/     user projects (gitignored)
 docs/                plan and blueprint
 .mcp.json            registers cutroom-mcp with Claude Code (stdio)
@@ -109,6 +111,15 @@ cd web && npm run build
 - Zoom: Fit to Ctrl + scroll / + − up to 320 px/s. The fit scale grows with the edit but doesn't shrink after each trim (Fit resets it), so clips don't jump under the pointer.
 - The picked clip or song is sent with `PUT /selection` for Claude's `get_selection`.
 
+## Frame box (M10)
+
+- The Viewer has a **Frame** view (the whole shot, with the orange crop box over the clip under the playhead) and an **Output** view (the crop filling the format's frame, as the export shows it). Layout is `win` (what's visible) holding `pic` (the whole shot); both A/B videos live in `pic`, so Output view is only CSS on the proxy, nothing is re-encoded.
+- The box keeps the format's shape in pixels (`h = w · srcW / (srcH · outW/outH)`). Drag to move (the centre snaps to the middle within 8 px; Shift moves freely), drag a corner to resize from the opposite corner, double-click for the largest frame, arrow keys nudge 1 % (Shift 5 %) and a run of presses is sent as one edit. Each drag sends one `set_crop` by `you`; the box draws the draft until that version arrives, like the timeline's `pending`.
+- **Format** buttons send `set_format` with the 4K-class sizes. The server refits every clip's crop to the new shape keeping its centre and zoom (`framing.refit`), so 16:9 → 9:16 → 16:9 comes back to the same frame unless it hit the edge of the shot. `setBy` is left as it was. `add_clip` without a crop gets the largest centred frame of the format (`framing.full_crop`). Commands get each source's upright size from `library.facts()`.
+- A crop whose shape doesn't match the format is shown with bars in Output view; M12 should do the same (fit, not stretch).
+- Sharpness: `scale = max(outW / cropPxW, outH / cropPxH)`, soft above 1.25× (same as `stills.SOFT_SCALE`). Shown in the Inspector and as an UPSCALED badge on the stage. **Check full-res frame** pulls a still at the playhead (when it's on that clip, else the clip's middle) and opens it with the report.
+- Checked on the sample: a crop made on the rotated 8K clip's proxy against the still from the original: SSIM 0.92 (0.70 for a mirrored control).
+
 ## Analysis (M5)
 
 - `cutroom/media/analysis.py`: pure helpers on top, heavy work (faster-whisper, PySceneDetect, OpenCV, librosa) below, run as `python -m cutroom.media.analysis` by the job queue at below-normal priority, so Whisper's memory is freed after each clip and a job can be killed. It prints `@progress <0-1> <step>` lines and writes `cache/<id>/analysis.json` (+ `contact.jpg`; `transcript.json` caches the slow part).
@@ -143,7 +154,7 @@ cd web && npm run build
 - [x] M7 Dashboard shell and media bin
 - [x] M8 Player
 - [x] M9 Video timeline with reorder and trimming
-- [ ] M10 Frame box
+- [x] M10 Frame box
 - [ ] M11 Soundtracks
 - [ ] M12 Export
 - [ ] M13 Hardening
