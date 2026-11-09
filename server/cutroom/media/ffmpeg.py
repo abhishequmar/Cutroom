@@ -284,21 +284,29 @@ class Runner:
         cmd: list[str],
         duration: float | None = None,
         on_progress: Callable[[float], None] | None = None,
+        on_line: Callable[[str], None] | None = None,
     ) -> None:
-        """Run ``cmd``; ``on_progress`` gets 0–1 when the command reports ``-progress pipe:1``."""
+        """Run ``cmd``; ``on_progress`` gets 0–1 when the command reports ``-progress pipe:1``.
+
+        ``on_line`` gets every line of output instead, for processes with their own
+        progress format (the analysis process).
+        """
         if self._cancelled.is_set():
             raise Cancelled
         with self._lock:
             self._proc = proc = _popen(
-                cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True
-            )
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                text=True, encoding="utf-8", errors="replace",
+            )  # fmt: skip
         # Drain stderr on its own thread so a chatty FFmpeg can't block on a full pipe.
         err: list[str] = []
         drain = threading.Thread(target=lambda: err.extend(proc.stderr), daemon=True)  # type: ignore[arg-type]
         drain.start()
         assert proc.stdout is not None
         for line in proc.stdout:
-            if on_progress and duration and line.startswith("out_time_us="):
+            if on_line:
+                on_line(line)
+            elif on_progress and duration and line.startswith("out_time_us="):
                 try:
                     done = int(line.split("=", 1)[1]) / 1_000_000
                 except ValueError:

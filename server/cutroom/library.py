@@ -34,6 +34,10 @@ Status = Literal["queued", "working", "ready", "failed", "missing"]
 VIDEO_FILES = {"proxy": "proxy.mp4", "thumb": "thumb.jpg", "filmstrip": "filmstrip.jpg", "peaks": "peaks.json", "speech": "speech.wav"}
 SONG_FILES = {"audio": "audio.m4a", "peaks": "peaks.json"}
 OPTIONAL_FILES = {"peaks", "speech"}
+# Made by analysis, after prep; not part of "prepared".
+ANALYSIS_FILES = {"video": {"analysis": "analysis.json", "contact": "contact.jpg"}, "song": {"analysis": "analysis.json"}}
+
+AnalysisStatus = Literal["waiting", "working", "ready", "failed", "off"]
 
 
 def kind_of(path: Path) -> MediaKind | None:
@@ -67,6 +71,18 @@ class Prep(Model):
     note: str | None = None
 
 
+class Analysis(Model):
+    """Progress of an item's analysis, separate from prep: a clip plays as soon as its proxy is ready."""
+
+    status: AnalysisStatus = "waiting"
+    step: str | None = None
+    progress: float = Field(0.0, ge=0, le=1)
+    error: str | None = None
+    seconds: float | None = None
+    # Whether someone talks in the clip (videos only).
+    speech: bool | None = None
+
+
 class MediaItem(Model):
     id: str
     kind: MediaKind
@@ -81,6 +97,7 @@ class MediaItem(Model):
     error: str | None = None
     prep: Prep | None = None
     filmstrip_frames: int | None = None
+    analysis: Analysis = Field(default_factory=Analysis)
 
     def to_json_data(self) -> dict:
         return self.model_dump(mode="json", by_alias=True)
@@ -97,6 +114,7 @@ class Library:
         self.root = root
         self._items = {i.id: i for i in items}
         self._lock = threading.RLock()
+        self._speech: dict[str, tuple[float, list[tuple[float, float]]]] = {}
 
     @classmethod
     def open(cls, root: Path) -> Library:
@@ -129,20 +147,23 @@ class Library:
     def folder(self, media_id: str) -> Path:
         return self.root / CACHE_DIR / media_id
 
+    def _names(self, item: MediaItem) -> dict[str, str]:
+        return {**(VIDEO_FILES if item.kind == "video" else SONG_FILES), **ANALYSIS_FILES[item.kind]}
+
     def file(self, media_id: str, role: str) -> Path | None:
-        """Path of a prepared file by role (``proxy``, ``thumb``…), whether or not it exists yet."""
+        """Path of a prepared or analysis file by role (``proxy``, ``contact``…), whether or not it exists yet."""
         item = self._items.get(media_id)
         if item is None:
             return None
-        names = VIDEO_FILES if item.kind == "video" else SONG_FILES
+        names = self._names(item)
         return self.folder(media_id) / names[role] if role in names else None
 
     def files(self, media_id: str) -> dict[str, Path]:
-        """Prepared files that exist, by role."""
+        """Prepared and analysis files that exist, by role."""
         item = self._items.get(media_id)
         if item is None:
             return {}
-        names = VIDEO_FILES if item.kind == "video" else SONG_FILES
+        names = self._names(item)
         out = {}
         for role, name in names.items():
             p = self.folder(media_id) / name
@@ -159,6 +180,42 @@ class Library:
         needed = [r for r in names if r not in OPTIONAL_FILES or (r == "peaks" and has_audio)]
         have = self.files(media_id)
         return all(role in have for role in needed)
+
+    def analysed(self, media_id: str) -> bool:
+        path = self.file(media_id, "analysis")
+        return path is not None and path.is_file()
+
+    def analysis(self, media_id: str) -> dict | None:
+        """The full analysis, or None if there isn't one yet."""
+        path = self.file(media_id, "analysis")
+        if path is None or not path.is_file():
+            return None
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def speech(self) -> dict[str, list[tuple[float, float]]]:
+        """Speech ranges of every analysed video, by ID. Re-read only when a file changes."""
+        out: dict[str, list[tuple[float, float]]] = {}
+        with self._lock:
+            ids = [i.id for i in self._items.values() if i.kind == "video"]
+        for media_id in ids:
+            path = self.file(media_id, "analysis")
+            try:
+                mtime = path.stat().st_mtime if path else None
+            except OSError:
+                mtime = None
+            if mtime is None:
+                self._speech.pop(media_id, None)
+                continue
+            cached = self._speech.get(media_id)
+            if cached is None or cached[0] != mtime:
+                try:
+                    data = self.analysis(media_id) or {}
+                except (OSError, ValueError):
+                    continue
+                cached = (mtime, [(float(s), float(e)) for s, e in data.get("speechRanges", [])])
+                self._speech[media_id] = cached
+            out[media_id] = cached[1]
+        return out
 
     def facts(self) -> dict[str, tuple[MediaKind, float | None, str]]:
         """What commands need to check sources: kind, duration and display name, by ID."""

@@ -41,3 +41,17 @@ Cutroom uses the embedded still when the clip isn't rotated, and otherwise a key
 ## What this means for 8K
 
 The plan said to queue 8K proxies overnight if 8K ran slower than about 5× real time. **CPU-only 8K is slower than that (7–8×), but Quick Sync runs 8K at about 1×**, so no overnight queue is needed while Quick Sync works. Cutroom still prepares anything above 4K last, after every thumbnail and smaller clip. If Quick Sync fails on a file, the job tries it once more before using the CPU, and records why in the clip's `prep.note`.
+
+## Analysis (M5)
+
+Measured 2026-11-09 on the same laptop and footage: the 16 DJI clips (131 s), analysed from their proxies and 16 kHz speech WAVs, with Whisper `small` int8 on 4 CPU threads.
+
+| | Time |
+|---|---|
+| All 16 clips (transcript, silence map, scenes, contact sheet) | **174 s** for 131 s of footage |
+| Per clip | 8.4–17.7 s, about 7 s of which is fixed start-up (loading Python libraries and the Whisper model) |
+| 13.7 s clip, ambient sound only | 9.3 s; VAD finds no speech, so Whisper does little |
+| 7.7 s clip with 5 s of speech (Windows TTS) | 11.8 s; transcript word for word, with word timings |
+| First run only | Whisper `small` downloads once (about 480 MB) to the Hugging Face cache |
+
+Each clip runs in its own process so Whisper's memory (about 600 MB) is freed between clips. If start-up time becomes the bottleneck on long imports, batch several clips per process.

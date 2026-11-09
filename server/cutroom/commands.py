@@ -14,12 +14,13 @@ which Claude sends only when you asked for that change.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import PurePath
 from typing import Annotated, Literal, Self, Union
 
 from pydantic import Field, TypeAdapter, model_validator
 
+from .media.analysis import speech_in
 from .media.probe import MediaKind
 from .models import (
     ID_PATTERN,
@@ -629,3 +630,20 @@ def summarise(labels: list[str], label: str | None = None) -> str:
     if len(labels) == 1:
         return labels[0]
     return f"{labels[0]}, and {len(labels) - 1} more edit{'s' if len(labels) > 2 else ''}"
+
+
+def mark_speech(t: Timeline, speech: Mapping[str, Sequence[tuple[float, float]]]) -> list[str]:
+    """Set each clip's ``speech`` flag from its source's analysis; return the clips that changed.
+
+    Clips whose source isn't analysed yet keep their flag. Ducking reads this flag.
+    """
+    changed = []
+    for clip in t.sequence:
+        ranges = speech.get(clip.source)
+        if ranges is None:
+            continue
+        talking = speech_in(ranges, clip.in_, clip.out)
+        if clip.speech != talking:
+            clip.speech = talking
+            changed.append(clip.id)
+    return changed

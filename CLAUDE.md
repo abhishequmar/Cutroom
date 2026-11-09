@@ -59,10 +59,19 @@ cd web && npm run build
 - **Media bin:** `GET /folders?path=` (import picker; no path = roots) · `POST /media/import {"paths": [files or folders], "recursive"?}` · `GET /media` · `GET /media/{id}` · `POST /media/{id}/retry`. Media IDs are `v1…` (video) and `s1…` (song); the timeline's `source` is a media ID, and `add_clip`/`place_music` check it exists, is the right kind, and that in/out fall inside the file (`out` defaults to the end).
 - **Prepared files** are served at `/media/<project>/<id>/<file>` (proxy.mp4, thumb.jpg, filmstrip.jpg, peaks.json, speech.wav; songs: audio.m4a, peaks.json). They need the media cookie, set by `POST /api/session` (HttpOnly, SameSite=Strict), because `<video>`/`<img>` can't send the token header. Each item's `files` lists the URLs that exist.
 - WebSocket also sends `media` messages (`items`, `jobs`) as prep progresses; `state` includes `media` and `jobs`.
+- **Analysis:** `GET /analysis` (one row per item: status, speech, scene count, opening words, tempo) · `GET /media/{id}/analysis?words=&beats=` (compact: transcript segments, speech ranges, silences, scenes, and `contactSheet` with an absolute `path` Claude can read plus `url` and `[seconds, scene]` per numbered frame; songs: tempo, bars, bar energy, loudest stretch, quiet sections). Not ready yet returns 200 with `status` and `message`. Each item carries `analysis: {status: waiting|working|ready|failed|off, step, progress, error, speech}`; `POST /media/{id}/retry` re-queues a failed analysis.
 - `GET /projects` · `POST /projects {"name", "format"?}` (creates and opens) · `POST /projects/open {"name"}`. The server opens the most recently edited project at startup.
 - Commands and undo from `claude` that touch something `setBy: "you"` (or undo your edit) are refused with 422 unless they send `"override": true`, which Claude sends only when the user asked.
 - Errors are `{"error": "<plain sentence>"}`: 422 refused command, 409 no project open, 404 unknown project.
 - WebSocket `/api/ws` sends `hello`, then `state` (project, timeline, last 50 activity entries, undo/redo), then a `change` per version (`entry`, `timeline`, `undo`, `redo`) in version order. Switching project sends a fresh `state`. Clients send nothing; edits go over HTTP.
+
+## Analysis (M5)
+
+- `cutroom/media/analysis.py`: pure helpers on top, heavy work (faster-whisper, PySceneDetect, OpenCV, librosa) below, run as `python -m cutroom.media.analysis` by the job queue at below-normal priority, so Whisper's memory is freed after each clip and a job can be killed. It prints `@progress <0-1> <step>` lines and writes `cache/<id>/analysis.json` (+ `contact.jpg`; `transcript.json` caches the slow part).
+- Queue: songs are analysed right after their prep; videos after every proxy is made.
+- Whisper `small`, int8, 4 threads, VAD on, beam 2; it gets the 16 kHz samples directly (faster-whisper's PyAV decoder is skipped: it breaks on newer PyAV). Doubtful segments (Whisper inventing words over wind) are dropped.
+- Clip `speech` flags follow the analysis: set in the same version as every edit, and an `app` version updates clips already on the timeline when an analysis lands.
+- Env: `CUTROOM_ANALYSIS=off`, `CUTROOM_TRANSCRIBE=off` (tests set this; no 480 MB model download), `CUTROOM_WHISPER_MODEL`.
 
 ## Media prep (M4)
 
@@ -85,7 +94,7 @@ cd web && npm run build
 - [x] M2 Timeline model and store
 - [x] M3 Commands and live updates
 - [x] M4 Import and proxies
-- [ ] M5 Analysis
+- [x] M5 Analysis
 - [ ] M6 MCP server
 - [ ] M7 Dashboard shell and media bin
 - [ ] M8 Player

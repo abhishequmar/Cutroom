@@ -7,6 +7,9 @@ dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.32",
     "pydantic>=2.9",
+    "faster-whisper>=1.2.1",
+    "scenedetect[opencv-headless]>=0.7.3",
+    "librosa>=0.11.0",
 ]
 
 [project.scripts]

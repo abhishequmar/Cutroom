@@ -5,7 +5,13 @@ Order of work after an import:
 1. A thumbnail for every video, read straight from the original (a second or two
    each), so the whole bin has pictures almost at once.
 2. Proxies for songs and for videos up to 4K, in import order.
-3. Proxies for anything bigger than 4K last, since 8K is the slow case.
+3. Proxies for anything bigger than 4K, since 8K is the slow case.
+4. Analysis of each video (transcript, scenes, contact sheet), once every proxy is
+   made. Songs are analysed straight after their prep, since beats take seconds.
+
+Analysis runs as its own process (see ``media/analysis.py``). It is on by default;
+``CUTROOM_ANALYSIS=off`` turns it off, ``CUTROOM_TRANSCRIBE=off`` skips speech-to-text,
+and ``CUTROOM_WHISPER_MODEL`` picks another Whisper model (default ``small``).
 
 Nothing about the queue is saved: on restart, ``resume`` queues every item whose
 prepared files are incomplete, because a prepared file only exists once whole.
@@ -25,13 +31,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from .library import Library, MediaItem, Prep
-from .media import ffmpeg
+from .library import Analysis, Library, MediaItem, Prep
+from .media import analysis, ffmpeg
 from .media.ffmpeg import Cancelled, Encoder, FFmpegError, Runner, Tools
 
 log = logging.getLogger("cutroom.jobs")
 
-Task = Literal["thumb", "prep"]
+Task = Literal["thumb", "prep", "analyse"]
 Notify = Callable[[Library, MediaItem], None]
 
 LARGE_PIXELS = 4096 * 2304
@@ -49,6 +55,8 @@ class Job:
 def phase(item: MediaItem, task: Task) -> int:
     if task == "thumb":
         return 0
+    if task == "analyse":
+        return 1 if item.kind == "song" else 3
     info = item.info
     if info and info.width and info.height and info.width * info.height > LARGE_PIXELS:
         return 2
@@ -56,6 +64,18 @@ def phase(item: MediaItem, task: Task) -> int:
 
 
 QSV_RETRY_PAUSE = 3.0
+
+
+def analysis_on() -> bool:
+    return os.environ.get("CUTROOM_ANALYSIS", "on").lower() != "off"
+
+
+def transcribe_on() -> bool:
+    return os.environ.get("CUTROOM_TRANSCRIBE", "on").lower() != "off"
+
+
+def whisper_model() -> str:
+    return os.environ.get("CUTROOM_WHISPER_MODEL") or analysis.WHISPER_MODEL
 
 
 def encoders(info_ok_for_qsv: bool) -> list[Encoder]:
@@ -88,9 +108,11 @@ def _clean(*paths: Path) -> None:
 
 
 class JobQueue:
-    def __init__(self, tools: Tools | None, notify: Notify) -> None:
+    def __init__(self, tools: Tools | None, notify: Notify, analysed: Notify | None = None) -> None:
         self.tools = tools
         self.notify = notify
+        # Called after an item's analysis is saved (the editor re-marks speech on clips).
+        self.analysed = analysed
         self.runner = Runner()
         self._queue: queue.PriorityQueue[Job] = queue.PriorityQueue()
         self._order = itertools.count()
@@ -137,13 +159,33 @@ class JobQueue:
             self._put(library, item, "thumb")
         if not library.complete(item.id):
             self._put(library, item, "prep")
+        else:
+            self._add_analysis(library, item)
+
+    def _add_analysis(self, library: Library, item: MediaItem) -> None:
+        if library.analysed(item.id):
+            if item.analysis.status != "ready":
+                self._set(library, item.id, analysis=item.analysis.model_copy(update={"status": "ready", "step": None, "progress": 1.0}))
+            return
+        if not analysis_on():
+            if item.analysis.status != "off":
+                self._set(library, item.id, analysis=Analysis(status="off"))
+            return
+        if item.analysis.status == "failed":
+            return
+        if item.analysis.status != "waiting":
+            item = self._set(library, item.id, analysis=Analysis())
+        self._put(library, item, "analyse")
 
     def resume(self, library: Library) -> None:
         """Queue whatever an earlier run left unfinished."""
         for item in library.items():
             if library.complete(item.id):
                 if item.status != "ready":
-                    library.update(item.id, status="ready", step=None, progress=1.0, error=None)
+                    item = library.update(item.id, status="ready", step=None, progress=1.0, error=None)
+                if item.analysis.status == "working":
+                    item = library.update(item.id, analysis=Analysis())
+                self._add_analysis(library, item)
                 continue
             if item.status == "failed" or item.info is None:
                 continue
@@ -174,6 +216,8 @@ class JobQueue:
             try:
                 if job.task == "thumb":
                     self._thumb(job.library, job.media_id)
+                elif job.task == "analyse":
+                    self._analyse(job.library, job.media_id)
                 else:
                     self._prep(job.library, job.media_id)
             except Exception:  # noqa: BLE001 - one bad file must not stop the queue
@@ -231,7 +275,8 @@ class JobQueue:
         except (FFmpegError, OSError, ValueError) as exc:
             self._set(library, media_id, status="failed", step=None, progress=0.0, error=str(exc))
             return
-        self._set(library, media_id, status="ready", step=None, progress=1.0, error=None)
+        item = self._set(library, media_id, status="ready", step=None, progress=1.0, error=None)
+        self._add_analysis(library, item)
 
     def _progress(self, library: Library, media_id: str, step: str, start: float, span: float):
         last = [0.0]
@@ -333,6 +378,55 @@ class JobQueue:
         if not peaks.is_file():
             self._set(library, item.id, save=False, step="Drawing waveform", progress=0.9)
             self._write_peaks(audio, peaks)
+
+    def _analyse(self, library: Library, media_id: str) -> None:
+        item = library.get(media_id)
+        if item is None or item.info is None or self.tools is None or not library.complete(media_id):
+            return
+        out = library.folder(media_id)
+        if item.kind == "video":
+            speech = library.file(media_id, "speech")
+            cmd = analysis.command(
+                "video", out, self.tools.ffmpeg, proxy=library.file(media_id, "proxy"),
+                speech=speech if speech and speech.is_file() else None,
+                duration=item.info.duration, transcribe=transcribe_on(), model=whisper_model(),
+            )  # fmt: skip
+        else:
+            cmd = analysis.command("song", out, self.tools.ffmpeg, audio=library.file(media_id, "audio"), duration=item.info.duration)
+
+        state = Analysis(status="working", step="Starting")
+        self._set(library, media_id, analysis=state)
+        last = [0.0]
+
+        def on_line(line: str) -> None:
+            parsed = analysis.parse_progress(line)
+            if parsed is None:
+                return
+            fraction, step = parsed
+            now = time.monotonic()
+            if now - last[0] >= PROGRESS_INTERVAL or step != state.step:
+                last[0] = now
+                state.progress, state.step = round(fraction, 3), step
+                self._set(library, media_id, save=False, analysis=state.model_copy())
+
+        started = time.monotonic()
+        try:
+            self.runner.run(cmd, on_line=on_line)
+        except Cancelled:
+            self._set(library, media_id, analysis=Analysis())
+            return
+        except (FFmpegError, OSError) as exc:
+            log.warning("Analysis failed for %s: %s", media_id, exc)
+            self._set(library, media_id, analysis=Analysis(status="failed", error=str(exc)))
+            return
+        data = library.analysis(media_id) or {}
+        done = Analysis(
+            status="ready", progress=1.0, seconds=round(time.monotonic() - started, 2),
+            speech=data.get("speech") if item.kind == "video" else None,
+        )  # fmt: skip
+        item = self._set(library, media_id, analysis=done)
+        if self.analysed:
+            self.analysed(library, item)
 
     def _write_peaks(self, src: Path, dst: Path) -> None:
         assert self.tools is not None

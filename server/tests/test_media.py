@@ -275,9 +275,10 @@ def test_import_makes_playable_proxies(live: TestClient, footage: Path, tmp_path
     media = {i["name"]: i for i in live.get("/api/media", headers=H).json()["media"]}
     wide, tall, song = media["a_wide.mp4"], media["b_tall.mp4"], media["song.mp3"]
     assert wide["status"] == "ready", wide
-    assert set(wide["files"]) == {"proxy", "thumb", "filmstrip", "peaks", "speech"}
-    assert set(tall["files"]) == {"proxy", "thumb", "filmstrip"}  # silent: no speech, no waveform
-    assert set(song["files"]) == {"audio", "peaks"}
+    analysis = {"analysis", "contact"}
+    assert set(wide["files"]) == {"proxy", "thumb", "filmstrip", "peaks", "speech"} | analysis
+    assert set(tall["files"]) == {"proxy", "thumb", "filmstrip"} | analysis  # silent: no speech, no waveform
+    assert set(song["files"]) == {"audio", "peaks", "analysis"}
     assert wide["prep"]["encoder"] in ("qsv", "cpu")
     assert wide["filmstripFrames"] == 8
 

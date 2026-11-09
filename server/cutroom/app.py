@@ -18,15 +18,17 @@ from pydantic import Field
 from . import __version__
 from .commands import AnyCommand
 from .config import PROJECTS_DIR
-from .editor import Editor, NoProject
+from .editor import Editor, MediaNotFound, NoProject
 from .folders import FolderError, list_folder, roots
-from .library import CACHE_DIR, SONG_FILES, VIDEO_FILES
+from .library import ANALYSIS_FILES, CACHE_DIR, SONG_FILES, VIDEO_FILES
 from .media.ffmpeg import Tools
 from .models import ID_PATTERN, Format, Model, Who
 from .security import WS_SUBPROTOCOL, SecurityMiddleware, media_cookie_header
 from .store import PROJECT_NAME, HistoryEntry, ProjectNotFound, StoreError
 
-PREPARED_NAMES = set(VIDEO_FILES.values()) | set(SONG_FILES.values())
+PREPARED_NAMES = (
+    set(VIDEO_FILES.values()) | set(SONG_FILES.values()) | {n for names in ANALYSIS_FILES.values() for n in names.values()}
+)
 
 FALLBACK_PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Cutroom</title>
@@ -121,6 +123,10 @@ def create_app(
     async def no_project(_: Request, exc: NoProject) -> JSONResponse:
         return _error(409, str(exc))
 
+    @app.exception_handler(MediaNotFound)
+    async def no_media(_: Request, exc: MediaNotFound) -> JSONResponse:
+        return _error(404, str(exc))
+
     @app.exception_handler(ProjectNotFound)
     async def not_found(_: Request, exc: ProjectNotFound) -> JSONResponse:
         return _error(404, str(exc))
@@ -197,6 +203,15 @@ def create_app(
         if item is None:
             return _error(404, f"There is no media {media_id!r} in the bin")  # type: ignore[return-value]
         return editor.media_item(library, item)
+
+    @app.get("/api/analysis")
+    def analysis_overview() -> dict:
+        return {"media": editor.analysis_overview(), "jobs": editor.jobs_summary()}
+
+    @app.get("/api/media/{media_id}/analysis")
+    def media_analysis(media_id: str, words: bool = False, beats: bool = False) -> dict:
+        """Compact analysis: transcript, silences, scenes and contact sheet, or tempo and bars."""
+        return editor.analysis_of(media_id, words, beats)
 
     @app.post("/api/media/import")
     async def import_media(body: ImportRequest) -> dict:

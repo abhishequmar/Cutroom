@@ -6,6 +6,10 @@ File work runs in a worker thread so the event loop stays responsive.
 
 Media prep runs on the job queue's own thread; its updates are handed to the
 event loop with ``call_soon_threadsafe`` before they reach the hub.
+
+Each clip's ``speech`` flag (what ducking listens to) follows the analysis: it is
+set in the same version as any edit, and when an analysis finishes for a clip
+already on the timeline, the app saves one version that updates it.
 """
 
 from __future__ import annotations
@@ -19,8 +23,8 @@ from anyio import to_thread
 from . import commands
 from .hub import Client, Hub, Message
 from .jobs import JobQueue
-from .library import Library, MediaItem, scan
-from .media import ffmpeg
+from .library import Analysis, Library, MediaItem, scan
+from .media import analysis, ffmpeg
 from .media.ffmpeg import Tools
 from .media.probe import ProbeError
 from .models import Format, Timeline, Who
@@ -35,6 +39,10 @@ class NoProject(StoreError):
     """Raised when an edit arrives before any project is open."""
 
 
+class MediaNotFound(StoreError):
+    """An ID that isn't in the bin."""
+
+
 class Editor:
     def __init__(self, projects_dir: Path, tools: Tools | None = None) -> None:
         self.projects_dir = projects_dir
@@ -42,7 +50,7 @@ class Editor:
         self.store: Store | None = None
         self.library: Library | None = None
         self.tools = tools
-        self.jobs = JobQueue(tools, self._job_update)
+        self.jobs = JobQueue(tools, self._job_update, self._job_analysed)
         self._lock = asyncio.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
 
@@ -210,7 +218,10 @@ class Editor:
         if item.info is None and self.tools is not None:
             item = await to_thread.run_sync(_probe, self.tools, library, item)
         if item.info is not None:
-            item = library.update(media_id, status="queued", error=None, progress=0.0)
+            if item.status != "ready":
+                item = library.update(media_id, status="queued", error=None, progress=0.0)
+            elif item.analysis.status == "failed":
+                item = library.update(media_id, analysis=Analysis())
             self.jobs.add(library, item)
         data = self.media_item(library, item)
         self.hub.broadcast({"type": "media", "project": library.name, "items": [data], "jobs": self.jobs_summary()}, self.state_message)
@@ -221,6 +232,84 @@ class Editor:
         if self._loop is None or self._loop.is_closed():
             return
         self._loop.call_soon_threadsafe(self._broadcast_media, library, item)
+
+    def _job_analysed(self, library: Library, item: MediaItem) -> None:
+        if self._loop is None or self._loop.is_closed():
+            return
+        asyncio.run_coroutine_threadsafe(self._refresh_speech(library), self._loop)
+
+    async def _refresh_speech(self, library: Library) -> None:
+        """After an analysis lands, update the speech flag of clips already on the timeline."""
+        async with self._lock:
+            store = self.store
+            if store is None or self.library is not library:
+                return
+            speech = await to_thread.run_sync(library.speech)
+            if not commands.mark_speech(store.timeline().model_copy(deep=True), speech):
+                return
+            changed: list[str] = []
+
+            def change(t: Timeline) -> None:
+                changed.extend(commands.mark_speech(t, speech))
+
+            def label() -> str:
+                n = len(changed)
+                return f"Marked speech in {n} clip{'s' if n != 1 else ''} from the transcript"
+
+            entry = await to_thread.run_sync(lambda: store.apply(change, "app", label))
+            self._announce(store, entry)
+
+    # Analysis
+
+    def analysis_of(self, media_id: str, words: bool = False, beats: bool = False) -> dict:
+        """What Claude reads about one item: compact text, and the contact sheet's path."""
+        library = self.require_library()
+        item = library.get(media_id)
+        if item is None:
+            raise MediaNotFound(f"There is no media {media_id!r} in the bin")
+        head = {"id": item.id, "kind": item.kind, "name": item.name}
+        state = item.analysis
+        data = library.analysis(media_id)
+        if data is None:
+            message = {
+                "waiting": "Waiting for its proxy" if item.status != "ready" else "Waiting in the queue",
+                "working": state.step or "Working",
+                "failed": state.error or "Analysis failed",
+                "off": "Analysis is turned off",
+                "ready": "The analysis file is missing",
+            }[state.status]
+            if item.status in ("failed", "missing"):
+                message = item.error or "This file couldn't be prepared"
+            return {**head, "status": state.status, "progress": state.progress, "message": message}
+        if item.kind == "song":
+            return {**head, "status": "ready", **analysis.compact_song(data, beats)}
+        out = {**head, "status": "ready", **analysis.compact_video(data, words)}
+        sheet = data.get("contactSheet")
+        contact = library.file(media_id, "contact")
+        if sheet and contact and contact.is_file():
+            out["contactSheet"] = {
+                "path": str(contact.resolve()),
+                "url": f"/media/{library.name}/{item.id}/{contact.name}",
+                "columns": sheet["columns"],
+                # [seconds, scene] for each numbered frame, left to right, top to bottom.
+                "frames": [[f["t"], f["scene"]] for f in sheet["frames"]],
+            }
+        return out
+
+    def analysis_overview(self) -> list[dict]:
+        """A line per item in the bin: enough to choose what to read in full."""
+        library = self.require_library()
+        out = []
+        for item in library.items():
+            row: dict = {
+                "id": item.id, "kind": item.kind, "name": item.name,
+                "duration": item.info.duration if item.info else None, "status": item.analysis.status,
+            }  # fmt: skip
+            data = library.analysis(item.id) if item.analysis.status == "ready" else None
+            if data:
+                row.update(analysis.overview(item.kind, data))
+            out.append(row)
+        return out
 
     def _broadcast_media(self, library: Library, item: MediaItem) -> None:
         msg = {"type": "media", "project": library.name, "items": [self.media_item(library, item)], "jobs": self.jobs_summary()}
@@ -247,8 +336,11 @@ class Editor:
             media = self.library.facts() if self.library else {}
             details: list[str] = []
 
+            speech = self.library.speech() if self.library else {}
+
             def change(t: Timeline) -> None:
                 details.extend(commands.run_all(t, cmds, by, media))
+                commands.mark_speech(t, speech)
 
             entry = await to_thread.run_sync(
                 lambda: store.apply(
