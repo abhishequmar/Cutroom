@@ -5,29 +5,77 @@
   --line: #2d323c;
   --fg: #e7e9ee;
   --muted: #959cab;
+  --stage: #05060a;
   --you: #eaa53e;
+  --you-soft: rgba(234, 165, 62, 0.16);
   --claude: #5ccac1;
-  --ok: #8fcf7a;
+  --claude-soft: rgba(92, 202, 193, 0.15);
   --warn: #e9806a;
+  --warn-soft: rgba(233, 128, 106, 0.14);
+  --ok: #8fcf7a;
+  --ok-soft: rgba(143, 207, 122, 0.13);
+  --playhead: #f0f2f6;
+  --audio: #7d9bbd;
+  --m1: #a395f5;
+  --m2: #ee8fbb;
+  --m3: #7ec8f2;
+  --m4: #b9d66c;
+  --display: "Archivo", "Helvetica Neue", Arial, sans-serif;
   --body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
   --mono: "IBM Plex Mono", ui-monospace, Consolas, monospace;
   color-scheme: dark;
 }
 
 @media (prefers-color-scheme: light) {
-  :root {
+  :root:not([data-theme="dark"]) {
     --bg: #eceef2;
     --panel: #ffffff;
     --panel-2: #f4f5f8;
     --line: #d4d8e0;
     --fg: #161920;
     --muted: #596070;
+    --stage: #0b0c10;
     --you: #b06a05;
+    --you-soft: rgba(176, 106, 5, 0.12);
     --claude: #0f7f77;
-    --ok: #3d7f2b;
+    --claude-soft: rgba(15, 127, 119, 0.11);
     --warn: #b8452c;
+    --warn-soft: rgba(184, 69, 44, 0.1);
+    --ok: #3d7f2b;
+    --ok-soft: rgba(61, 127, 43, 0.1);
+    --playhead: #161920;
+    --audio: #476a8f;
+    --m1: #5a47c8;
+    --m2: #b23e76;
+    --m3: #1d73ad;
+    --m4: #557510;
     color-scheme: light;
   }
+}
+
+:root[data-theme="light"] {
+  --bg: #eceef2;
+  --panel: #ffffff;
+  --panel-2: #f4f5f8;
+  --line: #d4d8e0;
+  --fg: #161920;
+  --muted: #596070;
+  --stage: #0b0c10;
+  --you: #b06a05;
+  --you-soft: rgba(176, 106, 5, 0.12);
+  --claude: #0f7f77;
+  --claude-soft: rgba(15, 127, 119, 0.11);
+  --warn: #b8452c;
+  --warn-soft: rgba(184, 69, 44, 0.1);
+  --ok: #3d7f2b;
+  --ok-soft: rgba(61, 127, 43, 0.1);
+  --playhead: #161920;
+  --audio: #476a8f;
+  --m1: #5a47c8;
+  --m2: #b23e76;
+  --m3: #1d73ad;
+  --m4: #557510;
+  color-scheme: light;
 }
 
 * {
@@ -46,6 +94,17 @@ body {
   font: 15px/1.6 var(--body);
 }
 
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+p {
+  margin: 0;
+}
+
 [hidden] {
   display: none !important;
 }
@@ -53,4 +112,109 @@ body {
 :focus-visible {
   outline: 2px solid var(--you);
   outline-offset: 2px;
+}
+
+/* Shared pieces, named as in the blueprint mockup. */
+
+.phead {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font: 600 0.72rem/1 var(--mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted);
+  padding: 12px 12px 8px;
+}
+
+.count {
+  font-weight: 400;
+  letter-spacing: 0.02em;
+  text-transform: none;
+}
+
+.btn {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 6px;
+  padding: 6px 12px;
+  font-size: 0.82rem;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn:hover:not(:disabled) {
+  border-color: var(--muted);
+}
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.btn.primary {
+  background: var(--you);
+  border-color: var(--you);
+  color: #16110a;
+}
+.btn.sm {
+  padding: 5px 10px;
+  font-size: 0.78rem;
+}
+
+.seg {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.seg button {
+  background: none;
+  border: 0;
+  padding: 5px 11px;
+  font: 500 0.76rem var(--mono);
+  cursor: pointer;
+  color: var(--muted);
+}
+.seg button + button {
+  border-left: 1px solid var(--line);
+}
+.seg button.on {
+  background: var(--panel-2);
+  color: var(--fg);
+}
+
+.who {
+  font: 600 0.62rem/1 var(--mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 4px 6px;
+  border-radius: 3px;
+  white-space: nowrap;
+}
+.who.you {
+  background: var(--you-soft);
+  color: var(--you);
+}
+.who.claude {
+  background: var(--claude-soft);
+  color: var(--claude);
+}
+.who.app,
+.who.none {
+  background: var(--panel-2);
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
+
+.bar {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--panel-2);
+  overflow: hidden;
+}
+.bar > i {
+  display: block;
+  height: 100%;
+  background: currentColor;
+  transition: width 0.3s ease-out;
 }

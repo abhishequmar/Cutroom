@@ -34,6 +34,9 @@ server/              Python 3.12 via uv (pinned in server/.python-version)
   tests/             pytest
 web/                 Svelte 5 + Vite 5 + TypeScript dashboard
   src/lib/api.ts     token handling, fetch wrapper, media cookie (startMediaSession)
+  src/lib/live.svelte.ts  the server state mirrored over the WebSocket (state/change/media), reconnects, actions (by "you")
+  src/lib/ui.svelte.ts    dashboard-only state (bin tab, selected media); format.ts, status.ts, peaks.ts are pure helpers
+  src/components/    AppBar, MediaBin, FolderPicker, Viewer, Inspector, ActivityFeed, TimelineView (read-only until M9)
 projects/<name>/     user projects (gitignored)
 docs/                plan and blueprint
 .mcp.json            registers cutroom-mcp with Claude Code (stdio)
@@ -113,7 +116,7 @@ cd web && npm run build
 - [x] M4 Import and proxies
 - [x] M5 Analysis
 - [x] M6 MCP server
-- [ ] M7 Dashboard shell and media bin
+- [x] M7 Dashboard shell and media bin
 - [ ] M8 Player
 - [ ] M9 Video timeline with reorder and trimming
 - [ ] M10 Frame box

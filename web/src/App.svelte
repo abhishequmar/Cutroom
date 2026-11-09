@@ -1,67 +1,129 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { api, ApiError, hasToken, openSocket, startMediaSession, type Health } from "./lib/api";
+  import { live } from "./lib/live.svelte";
+  import { ui } from "./lib/ui.svelte";
+  import ActivityFeed from "./components/ActivityFeed.svelte";
+  import AppBar from "./components/AppBar.svelte";
+  import FolderPicker from "./components/FolderPicker.svelte";
+  import Inspector from "./components/Inspector.svelte";
+  import MediaBin from "./components/MediaBin.svelte";
+  import TimelineView from "./components/TimelineView.svelte";
+  import Viewer from "./components/Viewer.svelte";
 
-  type Check = { state: "pending" | "ok" | "fail"; detail: string };
+  onMount(() => live.start());
 
-  let server = $state<Check>({ state: "pending", detail: "Checking…" });
-  let live = $state<Check>({ state: "pending", detail: "Connecting…" });
+  // Forget a selection that left the bin (project switch, or it was never there).
+  $effect(() => {
+    if (ui.selected && !live.media[ui.selected]) ui.selected = null;
+  });
 
-  onMount(() => {
-    if (!hasToken()) {
-      server = { state: "fail", detail: "No session key. Open Cutroom from start.bat." };
-      live = { state: "fail", detail: "Needs the session key." };
-      return;
-    }
-
-    api<Health>("/health")
-      .then((h) => {
-        server = { state: "ok", detail: `Version ${h.version}` };
-        return startMediaSession();
-      })
-      .catch((e) => {
-        const msg = e instanceof ApiError ? e.message : "The server isn't reachable. Is start.bat still running?";
-        server = { state: "fail", detail: msg };
-      });
-
-    const ws = openSocket();
-    ws.onmessage = (ev) => {
-      try {
-        if (JSON.parse(ev.data).type === "hello") live = { state: "ok", detail: "Connected" };
-      } catch {
-        /* ignore malformed messages */
-      }
-    };
-    ws.onclose = () => {
-      if (live.state !== "ok") live = { state: "fail", detail: "Refused. Restart start.bat and use its link." };
-      else live = { state: "fail", detail: "Disconnected. Reload once the server is running." };
-    };
-    return () => ws.close();
+  $effect(() => {
+    document.title = live.project ? `${live.project} · Cutroom` : "Cutroom";
   });
 </script>
 
-<main>
-  <div class="brand"><span class="dot" aria-hidden="true"></span>Cutroom</div>
-  <h1>{server.state === "ok" ? "Cutroom is running" : server.state === "pending" ? "Starting Cutroom…" : "Cutroom can't connect"}</h1>
-  <p class="lede">The editor is being built milestone by milestone. This page confirms the local server and live updates work.</p>
-
-  <dl>
-    <div>
-      <dt>Server</dt>
-      <dd class={server.state}><span class="pill">{server.state === "ok" ? "Running" : server.state === "pending" ? "…" : "Problem"}</span>{server.detail}</dd>
+{#if live.connection === "no-token" || live.connection === "refused"}
+  <main class="blocked">
+    <div class="brand"><span class="dot" aria-hidden="true"></span>Cutroom</div>
+    <h1>Cutroom can't connect</h1>
+    {#if live.connection === "no-token"}
+      <p>This page has no session key. Open Cutroom from <code>start.bat</code>, which opens the right link.</p>
+    {:else}
+      <p>
+        The server refused this page's session key. Cutroom makes a new key each time it starts, so use the link
+        <code>start.bat</code> opened, or run it again.
+      </p>
+    {/if}
+  </main>
+{:else}
+  <div class="app">
+    <AppBar />
+    {#if live.connection === "reconnecting"}
+      <div class="banner warn" role="status">Lost the connection to Cutroom. Reconnecting…</div>
+    {/if}
+    {#if live.notice}
+      <div class="banner bad" role="alert">
+        <span>{live.notice}</span>
+        <button class="btn sm" type="button" onclick={() => live.dismiss()}>Dismiss</button>
+      </div>
+    {/if}
+    <div class="grid">
+      <MediaBin />
+      <Viewer />
+      <aside class="side" aria-label="Inspector and activity">
+        <Inspector />
+        <ActivityFeed />
+      </aside>
+      <TimelineView />
     </div>
-    <div>
-      <dt>Live updates</dt>
-      <dd class={live.state}><span class="pill">{live.state === "ok" ? "Ready" : live.state === "pending" ? "…" : "Problem"}</span>{live.detail}</dd>
-    </div>
-  </dl>
-</main>
+  </div>
+  <FolderPicker />
+{/if}
 
 <style>
-  main {
+  .app {
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    background: var(--panel);
+  }
+  .grid {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 260px minmax(0, 1fr) 300px;
+    grid-template-rows: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "bin view side"
+      "tl tl tl";
+    min-height: 0;
+    min-width: 0;
+  }
+  .side {
+    grid-area: side;
+    border-left: 1px solid var(--line);
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 6px 14px;
+    font-size: 0.82rem;
+    border-bottom: 1px solid var(--line);
+  }
+  .banner.warn {
+    background: var(--you-soft);
+    color: var(--you);
+  }
+  .banner.bad {
+    background: var(--warn-soft);
+    color: var(--warn);
+  }
+  @media (max-width: 980px) {
+    .app {
+      height: auto;
+      min-height: 100vh;
+    }
+    .grid {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: none;
+      grid-template-areas: "view" "tl" "side" "bin";
+    }
+    .side {
+      border: 0;
+      border-top: 1px solid var(--line);
+    }
+  }
+
+  .blocked {
     max-width: 40rem;
     margin: 0 auto;
-    padding: 64px max(16px, env(safe-area-inset-left, 0px)) 48px;
+    padding: 64px 16px 48px;
     display: grid;
     gap: 16px;
   }
@@ -70,7 +132,6 @@
     align-items: center;
     gap: 8px;
     font-weight: 700;
-    letter-spacing: 0.02em;
   }
   .dot {
     width: 10px;
@@ -80,59 +141,12 @@
   }
   h1 {
     margin: 0;
-    font-size: 2rem;
-    line-height: 1.2;
+    font: 700 2rem/1.2 var(--display);
   }
-  .lede {
-    margin: 0;
-    color: var(--muted);
-  }
-  dl {
-    margin: 8px 0 0;
-    display: grid;
-    gap: 8px;
-  }
-  dl > div {
-    display: grid;
-    grid-template-columns: 8rem minmax(0, 1fr);
-    gap: 12px;
-    align-items: center;
-    padding: 12px 14px;
-    background: var(--panel);
-    border: 1px solid var(--line);
-    border-radius: 8px;
-  }
-  dt {
-    color: var(--muted);
-    font: 500 0.75rem var(--mono);
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-  }
-  dd {
-    margin: 0;
-    display: flex;
-    gap: 10px;
-    align-items: center;
-    flex-wrap: wrap;
-  }
-  .pill {
-    font: 600 0.7rem/1 var(--mono);
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    padding: 4px 7px;
-    border-radius: 4px;
+  code {
+    font-family: var(--mono);
     background: var(--panel-2);
-    color: var(--muted);
-  }
-  .ok .pill {
-    color: var(--ok);
-  }
-  .fail .pill {
-    color: var(--warn);
-  }
-  @media (max-width: 480px) {
-    dl > div {
-      grid-template-columns: minmax(0, 1fr);
-    }
+    padding: 1px 5px;
+    border-radius: 4px;
   }
 </style>
