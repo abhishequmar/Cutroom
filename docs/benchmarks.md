@@ -55,3 +55,17 @@ Measured 2026-11-09 on the same laptop and footage: the 16 DJI clips (131 s), an
 | First run only | Whisper `small` downloads once (about 480 MB) to the Hugging Face cache |
 
 Each clip runs in its own process so Whisper's memory (about 600 MB) is freed between clips. If start-up time becomes the bottleneck on long imports, batch several clips per process.
+
+## Playback (M8)
+
+Measured 2026-11-09 in Microsoft Edge (headless, driven by Playwright) on this laptop: six DJI proxies (4K and 8K sources, 960×540 H.264 at 29.97 fps) on the timeline, five cuts, played end to end. Every presented frame was logged with `requestVideoFrameCallback`; drift is the visible video's time against the master clock, sampled each animation frame.
+
+| | Clips trimmed from 0.5 s | Clips from 0 s, plus a Claude trim mid-play |
+|---|---|---|
+| Timeline / wall clock | 62.61 s / 62.64 s | 63.61 s / 63.65 s |
+| Frames shown | 30.0 per second | 29.9 per second |
+| Longest wait between frames at each cut | 34, 34, 34, 67, 34 ms | 67, 50, 50, 67, 34 ms |
+| Blank frames, wrong-clip frames, stalls, hard seeks | 0, 0, 0, 0 | 0, 0, 0, 0 |
+| Drift, mean / max | 11 / 50 ms | 11 / 71 ms |
+
+A frame lasts 33.4 ms, so 34 ms is a clean cut and 67 ms is one repeated frame. Before the standby started early (preroll), every cut held one or two frames (67–83 ms); before that, a bundler bug skipped the standby's seek and every cut needed a hard seek (500 ms off).

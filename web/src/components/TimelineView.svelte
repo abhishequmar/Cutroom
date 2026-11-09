@@ -2,6 +2,7 @@
   import { live } from "../lib/live.svelte";
   import { ui } from "../lib/ui.svelte";
   import { duration, musicEnd, secs } from "../lib/format";
+  import { player } from "../lib/player/player.svelte";
 
   const COLORS = ["--m1", "--m2", "--m3", "--m4"];
 
@@ -14,6 +15,24 @@
   const pps = $derived(Math.max(4, (width - 2) / span));
   const step = $derived(pps * 5 < 44 ? (pps * 10 < 44 ? 30 : 10) : 5);
   const ticks = $derived(Array.from({ length: Math.floor(span / step) + 1 }, (_, i) => i * step));
+
+  let inner = $state<HTMLDivElement>();
+
+  // Seek where you click on the ruler or an empty part of a lane.
+  function seekAt(e: MouseEvent) {
+    if (!inner) return;
+    const x = e.clientX - inner.getBoundingClientRect().left;
+    player.seek(x / pps);
+  }
+
+  function seekKey(e: KeyboardEvent) {
+    const step = e.shiftKey ? 5 : 1;
+    if (e.key === "ArrowLeft") player.seek(player.time - step);
+    else if (e.key === "ArrowRight") player.seek(player.time + step);
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  }
 
   const name = (source: string) => live.media[source]?.name ?? source;
   const tracks = $derived(t?.audio.soundtracks ?? []);
@@ -53,8 +72,21 @@
       </div>
 
       <div class="tlscroll" bind:clientWidth={width}>
-        <div class="tlinner" style="width: {span * pps}px">
-          <div class="ruler">
+        <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+        <div class="tlinner" style="width: {span * pps}px" bind:this={inner} onclick={(e) => {
+          if (!(e.target as HTMLElement).closest(".card, .mitem")) seekAt(e);
+        }}>
+          <div
+            class="ruler"
+            role="slider"
+            tabindex="0"
+            aria-label="Playhead"
+            aria-valuemin={0}
+            aria-valuemax={Math.round(total * 100) / 100}
+            aria-valuenow={Math.round(player.time * 100) / 100}
+            aria-valuetext={secs(player.time)}
+            onkeydown={seekKey}
+          >
             {#each ticks as s (s)}<span class="tick" style="left: {s * pps}px">{secs(s)}</span>{/each}
           </div>
 
@@ -71,7 +103,11 @@
                 class:sel={ui.selected === c.source}
                 style="width: {(c.out - c.in) * pps}px"
                 title="{c.id} · {name(c.source)} · {secs(c.out - c.in)}"
-                onclick={() => (ui.selected = c.source)}
+                onclick={() => {
+                  ui.selected = c.source;
+                  const start = t.sequence.slice(0, t.sequence.indexOf(c)).reduce((sum, x) => sum + x.out - x.in, 0);
+                  player.seek(start);
+                }}
               >
                 <span class="cin" style={m?.files.thumb ? `background-image: url("${m.files.thumb}")` : ""}>
                   <span class="tags">
@@ -118,12 +154,12 @@
           {/each}
 
           <div class="endline" style="left: {total * pps}px"><span>END</span></div>
+          <div class="playhead" style="transform: translateX({player.time * pps}px)"></div>
         </div>
       </div>
     </div>
     <p class="hint">
-      The timeline follows every edit live. Reordering, trimming and placing music by hand arrive with the editable
-      timeline.
+      The timeline follows every edit live. Click the ruler to move the playhead. Space plays and pauses, ← → step a frame (Shift for a second), ↑ ↓ jump between cuts.
     </p>
   {/if}
 </section>
@@ -226,7 +262,11 @@
     position: relative;
     min-width: 100%;
   }
+  .tlinner {
+    cursor: text;
+  }
   .ruler {
+    cursor: pointer;
     position: relative;
     height: 22px;
     border-bottom: 1px solid var(--line);
@@ -421,6 +461,26 @@
     font-size: 0.74rem;
     color: var(--muted);
     white-space: nowrap;
+  }
+  .playhead {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 2px;
+    margin-left: -1px;
+    background: var(--playhead);
+    pointer-events: none;
+    z-index: 4;
+    will-change: transform;
+  }
+  .playhead::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: -5px;
+    border: 6px solid transparent;
+    border-top-color: var(--playhead);
   }
   .endline {
     position: absolute;

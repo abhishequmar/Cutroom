@@ -36,6 +36,7 @@ web/                 Svelte 5 + Vite 5 + TypeScript dashboard
   src/lib/api.ts     token handling, fetch wrapper, media cookie (startMediaSession)
   src/lib/live.svelte.ts  the server state mirrored over the WebSocket (state/change/media), reconnects, actions (by "you")
   src/lib/ui.svelte.ts    dashboard-only state (bin tab, selected media); format.ts, status.ts, peaks.ts are pure helpers
+  src/lib/player/    segments.ts (pure clip maths), clock.ts (AudioContext master clock), player.svelte.ts (A/B engine)
   src/components/    AppBar, MediaBin, FolderPicker, Viewer, Inspector, ActivityFeed, TimelineView (read-only until M9)
 projects/<name>/     user projects (gitignored)
 docs/                plan and blueprint
@@ -85,6 +86,15 @@ cd web && npm run build
 - `set_crop` fits the frame to the format (`framing.snap_crop`): give `w` or `h` and the other follows; neither gives the largest centred frame; x/y default to centred and are kept inside the shot.
 - Tests (`tests/test_mcp.py`) drive the tools through the SDK's in-process client against the real app via `TestClient`.
 
+## Player (M8)
+
+- Two `<video>` elements in the Viewer: the active one shows the clip under the playhead, the standby is paused on the next clip **0.25 s before its in-point** and starts playing (hidden, gain 0) that far before the cut, so the swap shows a frame that is already flowing. A clip whose in-point is under 0.25 s can't preroll and may hold one frame at its cut.
+- Time comes from `Clock` (AudioContext `currentTime`, smoothed with `performance.now`; falls back to `performance.now` without audio). Each frame the playing elements are nudged onto it by playback rate (start past 35 ms of drift, stop within 10 ms, at most ±10 %), or seeked when more than 0.3 s off. The clock holds while the active video loads or seeks. Play pins the clock to where the video actually started.
+- Clip audio runs element → per-element gain (only the on-screen one is heard) → clip-audio gain (`clipAudio` volume/mute) → output. M11 adds the music mix to the same context.
+- Debug: open the dashboard with `?debug` (before `#token=…`) to get `window.cutroomPlayer` with `stats` (drift, rate, swaps, seeks, stalls).
+- Rollup once tree-shook a guard on an object literal's field (`pending` looked always-null because writes went through Svelte's compiled private fields). Keep mutable per-element state in classes.
+- Results of the 60 s, five-cut check are in `docs/benchmarks.md`.
+
 ## Analysis (M5)
 
 - `cutroom/media/analysis.py`: pure helpers on top, heavy work (faster-whisper, PySceneDetect, OpenCV, librosa) below, run as `python -m cutroom.media.analysis` by the job queue at below-normal priority, so Whisper's memory is freed after each clip and a job can be killed. It prints `@progress <0-1> <step>` lines and writes `cache/<id>/analysis.json` (+ `contact.jpg`; `transcript.json` caches the slow part).
@@ -117,7 +127,7 @@ cd web && npm run build
 - [x] M5 Analysis
 - [x] M6 MCP server
 - [x] M7 Dashboard shell and media bin
-- [ ] M8 Player
+- [x] M8 Player
 - [ ] M9 Video timeline with reorder and trimming
 - [ ] M10 Frame box
 - [ ] M11 Soundtracks
