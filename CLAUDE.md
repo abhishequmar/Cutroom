@@ -35,9 +35,12 @@ server/              Python 3.12 via uv (pinned in server/.python-version)
 web/                 Svelte 5 + Vite 5 + TypeScript dashboard
   src/lib/api.ts     token handling, fetch wrapper, media cookie (startMediaSession)
   src/lib/live.svelte.ts  the server state mirrored over the WebSocket (state/change/media), reconnects, actions (by "you")
-  src/lib/ui.svelte.ts    dashboard-only state (bin tab, selected media); format.ts, status.ts, peaks.ts are pure helpers
+  src/lib/ui.svelte.ts    dashboard-only state (bin tab, selected media, picked clip/song); format.ts, status.ts, peaks.ts are pure helpers
+  src/lib/edit.ts    pure timeline-editing maths (drop index, ripple trim + snapping, what an edit changed), tested with vitest
+  src/lib/claude.svelte.ts  highlights Claude's edits and holds the short "Claude is editing" lock
+  src/lib/marks.ts   fetches scene/speech marks per video for trim snapping
   src/lib/player/    segments.ts (pure clip maths), clock.ts (AudioContext master clock), player.svelte.ts (A/B engine)
-  src/components/    AppBar, MediaBin, FolderPicker, Viewer, Inspector, ActivityFeed, TimelineView (read-only until M9)
+  src/components/    AppBar, MediaBin, FolderPicker, Viewer, Inspector, ActivityFeed, TimelineView (reorder, trim, zoom)
 projects/<name>/     user projects (gitignored)
 docs/                plan and blueprint
 .mcp.json            registers cutroom-mcp with Claude Code (stdio)
@@ -56,6 +59,7 @@ uv run --project server pytest
 # dashboard dev server with hot reload (proxies /api to the running server on :8765)
 cd web && npm run dev
 cd web && npm run check                    # svelte-check type checking
+cd web && npm test                         # vitest: pure helpers in src/lib/*.test.ts
 cd web && npm run build
 ```
 
@@ -95,6 +99,16 @@ cd web && npm run build
 - Rollup once tree-shook a guard on an object literal's field (`pending` looked always-null because writes went through Svelte's compiled private fields). Keep mutable per-element state in classes.
 - Results of the 60 s, five-cut check are in `docs/benchmarks.md`.
 
+## Timeline (M9)
+
+- The video track has no gaps, so trims ripple: a clip's start stays put and only its length changes. Edges stop at the ends of the source and leave at least 0.2 s.
+- Trim edges snap within 8 px to the playhead, scene changes and speech edges of the source (from its analysis), the ends of the shot, and song edges; Shift trims freely, otherwise edges land on whole frames. Handles sit inside each clip so the end of one and the start of the next never overlap at a cut.
+- Drag a clip to reorder (sends `move_clip` by ID); Alt + ← → moves the focused clip, Delete removes it; Q / W trim the start / end of the clip under the playhead to it.
+- While a request is in flight the dashboard draws the edit it sent (`pending`), until the next version arrives or the server refuses it, so nothing jumps back.
+- Each `claude` version locks editing for 2.5 s (a run of edits keeps it locked) and highlights the clips and songs it changed (`changedIds`; a reorder flags only the clips that moved). Play and seek still work. Undo, Redo and Add to end wait too.
+- Zoom: Fit to Ctrl + scroll / + − up to 320 px/s. The fit scale grows with the edit but doesn't shrink after each trim (Fit resets it), so clips don't jump under the pointer.
+- The picked clip or song is sent with `PUT /selection` for Claude's `get_selection`.
+
 ## Analysis (M5)
 
 - `cutroom/media/analysis.py`: pure helpers on top, heavy work (faster-whisper, PySceneDetect, OpenCV, librosa) below, run as `python -m cutroom.media.analysis` by the job queue at below-normal priority, so Whisper's memory is freed after each clip and a job can be killed. It prints `@progress <0-1> <step>` lines and writes `cache/<id>/analysis.json` (+ `contact.jpg`; `transcript.json` caches the slow part).
@@ -128,7 +142,7 @@ cd web && npm run build
 - [x] M6 MCP server
 - [x] M7 Dashboard shell and media bin
 - [x] M8 Player
-- [ ] M9 Video timeline with reorder and trimming
+- [x] M9 Video timeline with reorder and trimming
 - [ ] M10 Frame box
 - [ ] M11 Soundtracks
 - [ ] M12 Export

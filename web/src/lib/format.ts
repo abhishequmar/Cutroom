@@ -9,6 +9,14 @@ export function secs(t: number): string {
   return `${m}:${String(s % 60).padStart(2, "0")}`;
 }
 
+/** 63.456 → "1:03.46", for trim points and lengths where whole seconds are too coarse. */
+export function precise(t: number): string {
+  const cs = Math.max(0, Math.round(t * 100));
+  const m = Math.floor(cs / 6000);
+  const s = (cs % 6000) / 100;
+  return `${m}:${s.toFixed(2).padStart(5, "0")}`;
+}
+
 /** Timecode HH:MM:SS:FF at the sequence frame rate. */
 export function timecode(t: number, fps = 25): string {
   const rate = Math.max(1, Math.round(fps));

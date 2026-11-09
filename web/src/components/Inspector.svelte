@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { claude } from "../lib/claude.svelte";
   import { live } from "../lib/live.svelte";
   import { ui } from "../lib/ui.svelte";
   import { bytes, codecLabel, displaySize, secs } from "../lib/format";
@@ -93,7 +94,7 @@
           <button
             class="btn sm"
             type="button"
-            disabled={!info || live.busy || live.connection !== "live"}
+            disabled={!info || live.busy || claude.locked || live.connection !== "live"}
             onclick={addToEnd}>Add to end of timeline</button
           >
         {/if}

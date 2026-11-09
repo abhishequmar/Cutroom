@@ -8,6 +8,7 @@
  */
 
 import { api, ApiError, hasToken, openSocket, startMediaSession } from "./api";
+import { claude } from "./claude.svelte";
 import { byMediaId, usage } from "./format";
 import type { Entry, ImportResult, Jobs, MediaItem, Overview, ServerMessage, Timeline } from "./types";
 
@@ -125,7 +126,10 @@ class Live {
         this.media = Object.fromEntries(msg.media.map((m) => [m.id, m]));
         this.jobs = msg.jobs;
         if (switched || this.projects.length === 0) this.refreshProjects();
-        if (switched) this.overview = {};
+        if (switched) {
+          this.overview = {};
+          claude.reset();
+        }
         this.#refreshOverview();
         break;
       }
@@ -133,6 +137,7 @@ class Live {
         if (msg.project !== this.project) return;
         // Versions arrive in order; ignore a repeat of one already seen.
         if (this.timeline && msg.timeline.version < this.timeline.version) return;
+        claude.saw(this.timeline, msg.entry, msg.timeline);
         this.timeline = msg.timeline;
         this.undo = msg.undo;
         this.redo = msg.redo;

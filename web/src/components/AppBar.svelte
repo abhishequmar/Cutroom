@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { claude } from "../lib/claude.svelte";
   import { live } from "../lib/live.svelte";
   import { displaySize, resLabel } from "../lib/format";
 
@@ -94,14 +95,14 @@
     <button
       class="btn"
       type="button"
-      disabled={!live.undo || live.busy || live.connection !== "live"}
+      disabled={!live.undo || live.busy || claude.locked || live.connection !== "live"}
       title={live.undo ? `Undo: ${live.undo.label}` : "Nothing to undo"}
       onclick={() => live.undoLast()}>Undo</button
     >
     <button
       class="btn"
       type="button"
-      disabled={!live.redo || live.busy || live.connection !== "live"}
+      disabled={!live.redo || live.busy || claude.locked || live.connection !== "live"}
       title={live.redo ? `Redo: ${live.redo.label}` : "Nothing to redo"}
       onclick={() => live.redoLast()}>Redo</button
     >
