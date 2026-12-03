@@ -178,13 +178,26 @@ def qsv_usable(info: MediaInfo) -> bool:
     return info.video_codec in ("h264", "hevc") and info.rotation in (0, 90, 180, 270)
 
 
-def video_filter(src: Source, crop: Crop, out: tuple[int, int], rate: Fraction, start: float, encoder: Encoder) -> str:
-    """Trim to the in-point, set the frame rate, crop, scale (with bars when shapes differ), tag as BT.709."""
+def speed_pts(speed: float) -> str:
+    """The ``setpts`` expression that starts the clip at zero and plays it at ``speed``."""
+    if abs(speed - 1) <= 1e-6:
+        return "PTS-STARTPTS"
+    return f"(PTS-STARTPTS)/{_n(speed)}"
+
+
+def video_filter(
+    src: Source, crop: Crop, out: tuple[int, int], rate: Fraction, start: float, encoder: Encoder, speed: float = 1.0
+) -> str:
+    """Trim to the in-point, retime, set the frame rate, crop, scale (with bars when shapes differ), tag as BT.709.
+
+    Speed is applied before the frame rate, so 100 fps footage at 0.25× shows every
+    source frame at 25 fps, and 50 fps footage at 0.5× likewise.
+    """
     rotation = src.info.rotation if src.info.rotation in ROTATE_FILTERS else 0
     cw, ch, _, _ = crop_pixels(src.upright, crop)
     fw, fh = fit_inside((cw, ch), out)
     pad = (fw, fh) != out
-    head = f"trim=start={start:.6f},setpts=PTS-STARTPTS,fps={rate_text(rate)}"
+    head = f"trim=start={start:.6f},setpts={speed_pts(speed)},fps={rate_text(rate)}"
     bars = f",pad={out[0]}:{out[1]}:(ow-iw)/2:(oh-ih)/2:color=black" if pad else ""
     if encoder == "qsv":
         sw, sh, sx, sy = crop_pixels(src.stored, stored_crop(crop, rotation))
@@ -226,8 +239,12 @@ def segment_command(
     encoder: Encoder,
     video_dst: Path,
     audio_dst: Path,
+    speed: float = 1.0,
 ) -> list[str]:
-    """One clip: ``frames`` frames of video from ``start`` seconds into the original, and its sound."""
+    """One clip: ``frames`` frames of video from ``start`` seconds into the original, and its sound.
+
+    A clip at another speed gets silence for its sound, as the preview plays it.
+    """
     seconds = frames / float(rate)
     samples = round(seconds * AUDIO_RATE)
     hw: list[str] = []
@@ -236,15 +253,15 @@ def segment_command(
             hw += ["-display_rotation:v:0", "0"]
         hw += [*QSV_DEVICE, "-hwaccel", "qsv", "-hwaccel_device", "qs", "-hwaccel_output_format", "qsv"]
     # Read a little past the clip so the frame-rate filter always has its last frame.
-    read = f"{seconds + 1.0:.3f}"
+    read = f"{seconds * speed + 1.0:.3f}"
     inputs = [*hw, "-ss", f"{start:.6f}", "-t", read, "-copyts", "-start_at_zero", "-i", str(src.path)]
-    if src.info.has_audio:
+    if src.info.has_audio and abs(speed - 1) <= 1e-6:
         audio_in = f"[0:a:0]atrim=start={start:.6f},asetpts=PTS-STARTPTS,"
     else:
         inputs += ["-f", "lavfi", "-t", f"{seconds + 1.0:.3f}", "-i", f"anullsrc=r={AUDIO_RATE}:cl=stereo"]
         audio_in = "[1:a]"
     graph = (
-        f"[0:v:0]{video_filter(src, crop, out, rate, start, encoder)}[v];"
+        f"[0:v:0]{video_filter(src, crop, out, rate, start, encoder, speed)}[v];"
         f"{audio_in}aresample={AUDIO_RATE},aformat=sample_fmts=s16:channel_layouts=stereo,"
         f"apad,atrim=end_sample={samples}[a]"
     )
@@ -280,7 +297,9 @@ def speech_on_timeline(timeline: Timeline, speech_of: SpeechOf, bridge: float = 
     at = 0.0
     for c in timeline.sequence:
         ranges = speech_of(c.source)
-        if ranges is not None:
+        if c.retimed:
+            pass  # its sound is left out, so no one is heard
+        elif ranges is not None:
             for a, b in ranges:
                 s, e = max(a, c.in_), min(b, c.out)
                 if e > s:

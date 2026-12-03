@@ -16,6 +16,7 @@ import { desk } from "../desk.svelte";
 import { live } from "../live.svelte";
 import { marks } from "../marks.svelte";
 import { clipAudible, duckDepth, fadeGain, itemsNear, songTime, speechOnTimeline, trackGain, type Range } from "../mix";
+import { clipLength } from "../speed";
 import type { Timeline } from "../types";
 import { correction } from "./segments";
 
@@ -139,7 +140,7 @@ export class Mixer {
     }
     const view: Timeline = { ...tl, audio };
     let videoEnd = 0;
-    for (const c of tl.sequence) videoEnd += c.out - c.in;
+    for (const c of tl.sequence) videoEnd += clipLength(c);
     const speaking = clipAudible(audio.clipAudio);
     const depth = speaking ? duckDepth(this.speech(tl), t) : 0;
 

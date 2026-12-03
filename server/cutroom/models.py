@@ -17,6 +17,9 @@ Who = Literal["you", "claude", "app"]
 Aspect = Literal["16:9", "9:16", "1:1", "4:5"]
 
 MAX_SOUNDTRACKS = 4
+# Clip speed: 0.1× (ten times slower) to 12× (twelve times faster).
+MIN_SPEED = 0.1
+MAX_SPEED = 12.0
 # Float slack for fractions and times that come back from JSON or the UI.
 EPS = 1e-6
 
@@ -66,6 +69,8 @@ class Clip(Model):
     in_: float = Field(0.0, alias="in", ge=0)
     out: float = Field(gt=0)
     crop: Crop = Field(default_factory=Crop)
+    # Playback speed: 0.5 plays the shot at half speed (slow motion), so it lasts twice as long.
+    speed: float = Field(1.0, ge=MIN_SPEED, le=MAX_SPEED)
     speech: bool = False
     set_by: Who | None = None
 
@@ -76,8 +81,23 @@ class Clip(Model):
         return self
 
     @property
-    def duration(self) -> float:
+    def source_length(self) -> float:
+        """Seconds of the source file the clip uses."""
         return self.out - self.in_
+
+    @property
+    def duration(self) -> float:
+        """Seconds the clip lasts on the timeline, after its speed."""
+        return (self.out - self.in_) / self.speed
+
+    @property
+    def retimed(self) -> bool:
+        """Not at normal speed. Its own sound is left out, as in the preview."""
+        return abs(self.speed - 1) > EPS
+
+    def source_at(self, offset: float) -> float:
+        """Seconds in the source for ``offset`` timeline seconds into the clip."""
+        return self.in_ + offset * self.speed
 
 
 class TrackMix(Model):

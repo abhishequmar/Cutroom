@@ -1,5 +1,6 @@
 /** Where each clip sits on the timeline, and which one plays at a given time. Pure. */
 
+import { clipLength, speedOf } from "../speed";
 import type { Timeline } from "../types";
 
 export interface Segment {
@@ -11,6 +12,8 @@ export interface Segment {
   /** Seconds on the timeline. */
   start: number;
   end: number;
+  /** Playback speed: source seconds per timeline second. */
+  speed: number;
 }
 
 export function segments(t: Timeline | null): Segment[] {
@@ -18,8 +21,8 @@ export function segments(t: Timeline | null): Segment[] {
   if (!t) return out;
   let at = 0;
   for (const c of t.sequence) {
-    const len = c.out - c.in;
-    out.push({ id: c.id, source: c.source, in: c.in, out: c.out, start: at, end: at + len });
+    const len = clipLength(c);
+    out.push({ id: c.id, source: c.source, in: c.in, out: c.out, start: at, end: at + len, speed: speedOf(c) });
     at += len;
   }
   return out;
@@ -44,7 +47,12 @@ export function indexAt(segs: Segment[], t: number): number {
 
 /** Seconds inside the source file that timeline time `t` shows. */
 export function sourceTime(seg: Segment, t: number): number {
-  return seg.in + Math.min(Math.max(t - seg.start, 0), seg.end - seg.start);
+  return seg.in + Math.min(Math.max(t - seg.start, 0), seg.end - seg.start) * seg.speed;
+}
+
+/** Timeline time at which `seg` shows source time `s` (the inverse of `sourceTime`). */
+export function timelineTime(seg: Segment, s: number): number {
+  return seg.start + (s - seg.in) / seg.speed;
 }
 
 /** Cut points: every clip start plus the end. */

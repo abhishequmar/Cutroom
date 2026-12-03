@@ -16,7 +16,7 @@ import { desk } from "../desk.svelte";
 import { live } from "../live.svelte";
 import { Clock } from "./clock";
 import { Mixer, type MusicStats } from "./mixer";
-import { correction, indexAt, segments, sourceTime, total, type Segment } from "./segments";
+import { correction, indexAt, segments, sourceTime, timelineTime, total, type Segment } from "./segments";
 
 /**
  * One video element and what it is set up to show. A class rather than an object
@@ -30,6 +30,10 @@ class Slot {
   /** Source time to seek to once metadata arrives. */
   pending: number | null = null;
   gain: GainNode | null = null;
+  /** Speed of the clip this element shows: its normal playback rate. */
+  speed = 1;
+  /** Whether this element is heard, as last applied (null: apply on the next check). */
+  heard: boolean | null = null;
   /** Correcting drift: keep going until it is nearly gone, so the rate doesn't flutter at the edge. */
   correcting = false;
 
@@ -127,7 +131,7 @@ class Player {
       const el = this.#slots[this.#active]?.el;
       if (seg && el && this.#slots[this.#active].seg === seg.id && el.readyState >= 2) {
         await Promise.race([el.play().catch(() => {}), new Promise((r) => setTimeout(r, 400))]);
-        if (!el.paused && !el.seeking) this.time = Math.min(Math.max(seg.start, seg.start + el.currentTime - seg.in), seg.end);
+        if (!el.paused && !el.seeking) this.time = Math.min(Math.max(seg.start, timelineTime(seg, el.currentTime)), seg.end);
       }
     } finally {
       this.#starting = false;
@@ -256,18 +260,21 @@ class Player {
       this.#seekTo(active, want);
     }
 
+    active.speed = seg.speed;
+
     // Get the next clip ready on the other element, a preroll before its in-point.
     const standby = this.#slots[1 - this.#active];
     const next = segs[i + 1];
     let prerolling = false;
     if (next) {
       const nextUrl = this.#proxy(next.source);
+      standby.speed = next.speed;
       if (standby.seg !== next.id || standby.url !== nextUrl) {
-        this.#load(standby, next, Math.max(0, next.in - PREROLL), nextUrl);
+        this.#load(standby, next, Math.max(0, next.in - PREROLL * next.speed), nextUrl);
       } else if (this.playing && nextUrl) {
         // Run it alongside the clock once the cut is near (and there is footage before its in-point).
         const remaining = next.start - t;
-        const at = next.in - remaining;
+        const at = next.in - remaining * next.speed;
         if (remaining <= PREROLL && at >= 0) {
           prerolling = true;
           this.#follow(standby, at, false);
@@ -275,34 +282,45 @@ class Player {
       }
     }
     if (!prerolling && !standby.el.paused) standby.el.pause();
+    this.#audible();
 
     if (!url) return;
     if (this.playing) {
       if (!exact) this.#follow(active, want, true);
-      else if (active.el.paused) void active.el.play().catch(() => {});
+      else if (active.el.paused) {
+        active.el.playbackRate = active.speed;
+        void active.el.play().catch(() => {});
+      }
     } else if (!active.el.paused) {
       active.el.pause();
     }
   }
 
-  /** Keep a playing element on the clock: nudge its rate, or seek if it is far off. */
+  /**
+   * Keep a playing element on the clock: nudge its rate, or seek if it is far off.
+   * The element's normal rate is its clip's speed; drift is measured in timeline seconds.
+   */
   #follow(slot: Slot, want: number, isActive: boolean): void {
     const el = slot.el;
-    if (el.paused) void el.play().catch(() => {});
+    const speed = slot.speed;
+    if (el.paused) {
+      el.playbackRate = speed;
+      void el.play().catch(() => {});
+    }
     if (el.seeking || el.readyState < HAVE_FUTURE_DATA) return;
-    const drift = el.currentTime - want;
+    const drift = (el.currentTime - want) / speed;
     // Start correcting past about a frame (35 ms), stop once within 10 ms.
-    const rate = correction(drift, slot.correcting ? 0.01 : 0.035);
-    slot.correcting = rate !== 1;
-    if (rate === null) {
-      this.#seekTo(slot, want + 0.05);
-      el.playbackRate = 1;
+    const nudge = correction(drift, slot.correcting ? 0.01 : 0.035);
+    slot.correcting = nudge !== 1;
+    if (nudge === null) {
+      this.#seekTo(slot, want + 0.05 * speed);
+      el.playbackRate = speed;
       if (isActive) {
         this.stats.seeks++;
         this.stats.seekLog = [...this.stats.seekLog.slice(-19), [this.time, drift]];
       }
-    } else if (Math.abs(el.playbackRate - rate) > 0.004) {
-      el.playbackRate = rate;
+    } else if (Math.abs(el.playbackRate - nudge * speed) > 0.004 * speed) {
+      el.playbackRate = nudge * speed;
     }
     if (isActive) {
       this.stats.drift = drift;
@@ -358,16 +376,24 @@ class Player {
       this.#master = null;
       for (const sl of this.#slots) sl.gain = null;
     }
+    for (const s of this.#slots) s.heard = null;
     this.#audible();
   }
 
-  /** Only the element on screen is heard; the standby may be prerolling. */
+  /**
+   * Only the element on screen is heard; the standby may be prerolling. A clip at
+   * another speed is silent, as in the export.
+   */
   #audible(): void {
     const ctx = this.#clock.context;
     this.#slots.forEach((s, i) => {
-      const on = i === this.#active;
-      if (s.gain && ctx) s.gain.gain.setTargetAtTime(on ? 1 : 0, ctx.currentTime, 0.003);
-      else s.el.muted = !on;
+      const on = i === this.#active && Math.abs(s.speed - 1) <= 1e-6;
+      if (s.heard === on) return;
+      s.heard = on;
+      if (s.gain && ctx) {
+        s.el.muted = false;
+        s.gain.gain.setTargetAtTime(on ? 1 : 0, ctx.currentTime, 0.003);
+      } else s.el.muted = !on;
     });
   }
 

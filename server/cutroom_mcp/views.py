@@ -115,16 +115,23 @@ def analysis(data: dict, with_sheet: bool) -> dict:
     return data
 
 
+def clip_length(c: dict) -> float:
+    """Seconds a clip lasts on the timeline, after its speed."""
+    return (c["out"] - c["in"]) / c.get("speed", 1)
+
+
 def timeline(t: dict, names: dict[str, str]) -> dict:
     """The sequence with each clip's place on the timeline, and every audio track."""
     seq = []
     pos = 0.0
     for c in t["sequence"]:
-        length = c["out"] - c["in"]
+        length = clip_length(c)
         row = {
             "id": c["id"], "name": names.get(c["source"], c["source"]), "source": c["source"],
             "start": _r(pos), "end": _r(pos + length), "in": _r(c["in"]), "out": _r(c["out"]),
         }  # fmt: skip
+        if abs(c.get("speed", 1) - 1) > 1e-6:
+            row["speed"] = c["speed"]
         if c.get("crop") and any(abs(c["crop"][k] - FULL_FRAME[k]) > 1e-6 for k in FULL_FRAME):
             row["crop"] = {k: round(v, 4) for k, v in c["crop"].items()}
         if c.get("speech"):
@@ -182,7 +189,7 @@ def change(result: dict, user_changes: list[dict]) -> dict:
         out["details"] = entry["details"]
     if result.get("created"):
         out["created"] = result["created"]
-    out["duration"] = _r(sum(c["out"] - c["in"] for c in t["sequence"]))
+    out["duration"] = _r(sum(clip_length(c) for c in t["sequence"]))
     if user_changes:
         out["userChangedFirst"] = [activity_row(e) for e in user_changes]
         out["note"] = (

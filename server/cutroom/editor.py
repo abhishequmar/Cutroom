@@ -388,7 +388,7 @@ class Editor:
             "clip": clip.id,
             "source": item.id,
             "name": item.name,
-            "at": round(seconds - clip.in_, 3),
+            "at": round((seconds - clip.in_) / clip.speed, 3),
             "sourceTime": round(seconds, 3),
             "crop": clip.crop.model_dump(),
             **stills.report(item.info.display_size, clip.crop, t.format),

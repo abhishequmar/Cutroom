@@ -25,6 +25,7 @@
   import { barsOnTimeline, MAX_SOUNDTRACKS, nextId } from "../lib/music";
   import { player } from "../lib/player/player.svelte";
   import { indexAt, segments } from "../lib/player/segments";
+  import { clipLength, retimed, speedLabel, speedOf } from "../lib/speed";
   import type { Clip } from "../lib/types";
   import { ui } from "../lib/ui.svelte";
   import MusicLanes from "./MusicLanes.svelte";
@@ -82,14 +83,14 @@
     let at = 0;
     return seq.map((c) => {
       const s = at;
-      at += c.out - c.in;
+      at += clipLength(c);
       return s;
     });
   });
-  const total = $derived(seq.reduce((sum, c) => sum + c.out - c.in, 0));
+  const total = $derived(seq.reduce((sum, c) => sum + clipLength(c), 0));
 
   // Zoom: 1 fits the whole edit; the scale holds still while you drag.
-  const committed = $derived(t ? t.sequence.reduce((sum, c) => sum + c.out - c.in, 0) : 0);
+  const committed = $derived(t ? t.sequence.reduce((sum, c) => sum + clipLength(c), 0) : 0);
   const span = $derived(t ? Math.max(committed, musicEnd(t)) + 1 : 10);
   /**
    * The span "fit" shows. It grows with the edit but doesn't shrink after each trim, so
@@ -388,8 +389,14 @@
   const marker = $derived(moving && t ? dropPoint(t.sequence, moving.id, moving.idx!) : null);
   const trimming = $derived(drag?.kind === "trim" ? drag : null);
   const trimAt = $derived(
-    trimming ? (trimming.edge === "in" ? trimming.start : trimming.start + trimming.result.out - trimming.result.in) : 0,
+    trimming
+      ? trimming.edge === "in"
+        ? trimming.start
+        : trimming.start + clipLength({ ...trimming.result, speed: speedOf(trimming.clip) })
+      : 0,
   );
+  /** Length on the timeline of the trim in progress. */
+  const trimLen = $derived(trimming ? clipLength({ ...trimming.result, speed: speedOf(trimming.clip) }) : 0);
 </script>
 
 <svelte:window onkeydown={onKey} />
@@ -465,7 +472,7 @@
             {#each seq as c, i (c.id)}
               {@const m = live.media[c.source]}
               {@const framed = c.crop.w < 0.999 || c.crop.h < 0.999}
-              {@const len = c.out - c.in}
+              {@const len = clipLength(c)}
               <div
                 class="card"
                 class:sel={ui.clip === c.id}
@@ -489,6 +496,7 @@
                 >
                   <span class="cin" style={m?.files.thumb ? `background-image: url("${m.files.thumb}")` : ""}>
                     <span class="tags">
+                      {#if retimed(c)}<span class="tag speed">{speedLabel(speedOf(c))}</span>{/if}
                       {#if framed}<span class="tag">Framed</span>{/if}
                       {#if c.setBy === "you"}<span class="tag you">You</span>{/if}
                       {#if c.setBy === "claude"}<span class="tag claude">Claude</span>{/if}
@@ -523,17 +531,19 @@
 
           <div class="alane" class:muted={desk.audio?.clipAudio.mute}>
             {#each seq as c (c.id)}
-              {@const w = (c.out - c.in) * pps}
-              <div class="ablk" style="width: {w}px">
-                <div class:speech={c.speech}>
+              {@const w = clipLength(c) * pps}
+              {@const silent = retimed(c)}
+              <div class="ablk" class:silent style="width: {w}px">
+                <div class:speech={c.speech && !silent}>
                   <Wave
                     url={live.media[c.source]?.files.peaks}
                     count={Math.min(300, w / 3)}
                     from={c.in}
                     to={c.out}
-                    scale={desk.audio?.clipAudio.volume ?? 1}
+                    scale={silent ? 0 : (desk.audio?.clipAudio.volume ?? 1)}
                   />
-                  {#if c.speech}<span class="speechtag">Speech</span>{/if}
+                  {#if silent}<span class="speechtag">No sound at {speedLabel(speedOf(c))}</span>
+                  {:else if c.speech}<span class="speechtag">Speech</span>{/if}
                 </div>
               </div>
             {/each}
@@ -549,9 +559,9 @@
             <div class="snapline" class:snapped={!!r.snap} class:limited={r.limited} style="left: {trimAt * pps}px">
               <span class="readout" class:right={trimAt * pps < 140}>
                 {trimming.edge === "in" ? "Start" : "End"}
-                {precise(trimming.edge === "in" ? r.in : r.out)} · {precise(r.out - r.in)} long{#if r.snap}
+                {precise(trimming.edge === "in" ? r.in : r.out)} · {precise(trimLen)} long{#if r.snap}
                   · {SNAP_NAMES[r.snap.kind]}{:else if r.limited}
-                  · {r.out - r.in <= MIN_LENGTH + 0.001 ? "Shortest clip" : "End of the shot"}{/if}
+                  · {trimLen <= MIN_LENGTH + 0.001 ? "Shortest clip" : "End of the shot"}{/if}
               </span>
             </div>
           {/if}
@@ -802,6 +812,10 @@
     background: var(--claude);
     color: #06201e;
   }
+  .tag.speed {
+    text-transform: none;
+    color: var(--playhead);
+  }
   .card.sel .cin {
     outline: 2px solid var(--playhead);
     outline-offset: -2px;
@@ -900,6 +914,12 @@
   }
   .ablk > div.speech {
     background: color-mix(in srgb, var(--audio) 28%, transparent);
+  }
+  .ablk.silent > div {
+    color: var(--muted);
+    background: repeating-linear-gradient(-45deg, transparent 0 5px, color-mix(in srgb, var(--muted) 10%, transparent) 5px 10px);
+    white-space: nowrap;
+    overflow: hidden;
   }
   .muted {
     opacity: 0.38;

@@ -33,7 +33,8 @@ How to work:
 - Everything is addressed by ID, never by position: media in the bin are v1, v2… (videos) and
   s1, s2… (songs); clips on the timeline are c1…, soundtracks m1…, songs placed on them i1….
 - Times: a clip's in/out are seconds inside its source file. The video track has no gaps, so
-  a clip's place on the timeline follows from the clips before it. Songs sit on soundtracks at
+  a clip's place on the timeline follows from the clips before it. A clip with a speed other
+  than 1 lasts (out - in) / speed on the timeline. Songs sit on soundtracks at
   a start time on the timeline; songs on one soundtrack can't overlap; up to 4 soundtracks.
 - Crops are fractions (0–1) of the source frame. set_crop fits the frame to the sequence format.
 - Several changes that belong together (a first cut, a re-order, re-timing music) go in one
@@ -264,6 +265,15 @@ def build_server(conn: Connection | None = None) -> MCPServer:
         return edit([command("set_crop", override, clip=clip, **crop)], extra={"cropNote": note} if note else None)
 
     @tool
+    def set_speed(
+        clip: Id,
+        speed: Annotated[float, Field(ge=0.1, le=12, description="1 is normal, 0.5 half speed (slow motion), 2 double, up to 12.")],
+        override: Override = False,
+    ) -> str:
+        """Play a clip faster or slower; its length on the timeline changes to match and later clips shift. A clip not at 1× plays without its own sound. For smooth slow motion, use the source fps over the sequence fps as the slowest speed (100 fps footage on a 25 fps sequence: 0.25)."""
+        return edit([command("set_speed", override, clip=clip, speed=speed)])
+
+    @tool
     def remove_clip(clip: Id, override: Override = False) -> str:
         """Take a clip off the timeline. Its source stays in the bin."""
         return edit([command("remove_clip", override, clip=clip)])
@@ -368,7 +378,8 @@ def build_server(conn: Connection | None = None) -> MCPServer:
                 description=(
                     "Commands applied in order. Each has a type and the server's camelCase fields: "
                     'add_clip {source, in?, out?, after?, before?, crop?}, move_clip {clip, after|before}, '
-                    "trim_clip {clip, in?, out?}, set_crop {clip, x, y, w, h}, remove_clip {clip}, "
+                    "trim_clip {clip, in?, out?}, set_crop {clip, x, y, w, h}, set_speed {clip, speed}, "
+                    "remove_clip {clip}, "
                     "set_format {aspect, width, height, fps?}, add_soundtrack {}, remove_soundtrack {track}, "
                     "place_music {source, track, start, in?, out?, fadeIn?, fadeOut?}, "
                     "move_music {item, track?, start?}, trim_music {item, in?, out?, fadeIn?, fadeOut?}, "

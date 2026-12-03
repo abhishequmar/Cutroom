@@ -1,6 +1,6 @@
 <script lang="ts">
   import { desk } from "../lib/desk.svelte";
-  import { precise } from "../lib/format";
+  import { duration, precise } from "../lib/format";
   import { live } from "../lib/live.svelte";
   import { marks } from "../lib/marks.svelte";
   import { clipAudible, itemEnd } from "../lib/mix";
@@ -13,7 +13,7 @@
   const DUCK_STEPS = [-6, -9, -12, -18, -24];
   const len = $derived(item.out - item.in);
   const songMarks = $derived(marks.get(live.project, item.source));
-  const videoEnd = $derived(live.timeline?.sequence.reduce((s, c) => s + c.out - c.in, 0) ?? 0);
+  const videoEnd = $derived(live.timeline ? duration(live.timeline) : 0);
 
   function setFade(which: "fadeIn" | "fadeOut", raw: string) {
     const v = Math.max(0, Math.round(Number(raw) * 100) / 100);

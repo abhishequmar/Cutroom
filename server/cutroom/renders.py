@@ -357,7 +357,9 @@ class Exporter:
                     time.sleep(QSV_RETRY_PAUSE)
                 self._set(book, render_id, save=False, step=step, progress=round(done, 3))
                 counter = FrameCounter(span.frames, lambda f, d=done, w=weights[i]: self._tick(book, render_id, step, d + w * f))
-                cmd = export.segment_command(self.tools, src, clip.in_, clip.crop, span.frames, rate, size, enc, video, audio)
+                cmd = export.segment_command(
+                    self.tools, src, clip.in_, clip.crop, span.frames, rate, size, enc, video, audio, clip.speed
+                )
                 try:
                     runner.run(cmd, on_line=counter.line)
                     break

@@ -119,6 +119,26 @@ def test_trim_clip_backwards_is_refused() -> None:
         do(timeline(), {"type": "trim_clip", "clip": "c2", "out": 1})
 
 
+def test_set_speed_stretches_the_clip_on_the_timeline() -> None:
+    t = timeline()
+    label = do(t, {"type": "set_speed", "clip": "c2", "speed": 0.5})
+    c2 = t.clip("c2")
+    assert (c2.in_, c2.out, c2.speed, c2.duration) == (2, 8, 0.5, 12)
+    assert label == "Set B (c2) to 0.5× slow motion, now 12s long"
+    assert t.clip_starts()["c3"] == 17 and t.duration == 21
+    # Trimming keeps the speed; in/out stay source seconds.
+    do(t, {"type": "trim_clip", "clip": "c2", "out": 6})
+    assert (t.clip("c2").speed, t.clip("c2").duration) == (0.5, 8)
+    assert do(t, {"type": "set_speed", "clip": "c2", "speed": 1}) == "Set B (c2) back to normal speed (4s)"
+
+
+def test_set_speed_limits_and_your_clips() -> None:
+    with pytest.raises(ValidationError):
+        parse({"type": "set_speed", "clip": "c1", "speed": 0.05})
+    with pytest.raises(CommandError, match="by hand"):
+        run(timeline(), parse({"type": "set_speed", "clip": "c3", "speed": 0.5}), "claude")
+
+
 def test_set_crop() -> None:
     t = timeline()
     label = do(t, {"type": "set_crop", "clip": "c1", "x": 0.2, "y": 0.1, "w": 0.5, "h": 0.5})

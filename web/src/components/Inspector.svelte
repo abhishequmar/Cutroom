@@ -9,6 +9,17 @@
   import { segments } from "../lib/player/segments";
   import { desk } from "../lib/desk.svelte";
   import { MAX_SOUNDTRACKS, placeCommands } from "../lib/music";
+  import {
+    clipLength,
+    retimed,
+    SLIDER_STEPS,
+    sliderToSpeed,
+    smoothSlowMo,
+    SPEED_STEPS,
+    speedLabel,
+    speedOf,
+    speedToSlider,
+  } from "../lib/speed";
   import SongPanel from "./SongPanel.svelte";
 
   const item = $derived(ui.selected ? live.media[ui.selected] : undefined);
@@ -26,6 +37,32 @@
   const isFull = $derived(!!(crop && size && fmt && sameCrop(crop, fullCrop(size, [fmt.width, fmt.height]))));
   const shapeOk = $derived(!crop || !size || !fmt || matchesShape(size, crop, [fmt.width, fmt.height]));
   const pct = (x: number) => `${Math.round(x * 100)}%`;
+
+  // Speed of the picked clip. "Smooth" plays every source frame once at the sequence rate.
+  const speed = $derived(clip ? speedOf(clip) : 1);
+  const smooth = $derived(clip && fmt ? smoothSlowMo(live.media[clip.source]?.info?.fps, fmt.fps) : null);
+  const speedSteps = $derived(
+    [...new Set([...SPEED_STEPS, ...(smooth ? [smooth] : [])])].sort((a, b) => a - b),
+  );
+
+  // The slider's speed while you drag it, until the edit it sends lands.
+  let draft = $state<number | null>(null);
+  const shown = $derived(draft ?? speed);
+  $effect(() => {
+    void clip?.id;
+    draft = null;
+  });
+
+  async function setSpeed(s: number) {
+    if (!clip || Math.abs(s - speed) < 1e-6) return;
+    await live.commands([{ type: "set_speed", clip: clip.id, speed: s }]);
+  }
+
+  async function commitSlider() {
+    if (draft === null) return;
+    await setSpeed(draft);
+    draft = null;
+  }
 
   function resetFrame() {
     if (!clip || !size || !fmt) return;
@@ -142,6 +179,43 @@
           <div class="quality ok">Sharp. The frame holds {(1 / sharp.scale).toFixed(2)}× the pixels the export needs.</div>
         {:else if sharp}
           <div class="quality ok">Enlarged {sharp.scale.toFixed(2)}× at export, little enough to stay sharp.</div>
+        {/if}
+        <div class="speedrow" role="group" aria-label="Speed">
+          <span class="slabel">Speed</span>
+          {#each speedSteps as s (s)}
+            <button
+              class="btn sm chip"
+              class:on={Math.abs(s - shown) < 1e-6}
+              type="button"
+              disabled={!editable}
+              title={s === smooth ? "Smooth slow motion: every frame of the shot, once" : undefined}
+              onclick={() => setSpeed(s)}>{speedLabel(s)}{#if s === smooth}&nbsp;✦{/if}</button
+            >
+          {/each}
+        </div>
+        <div class="sliderrow">
+          <input
+            type="range"
+            min="0"
+            max={SLIDER_STEPS}
+            value={speedToSlider(shown)}
+            aria-label="Clip speed"
+            aria-valuetext={speedLabel(shown)}
+            disabled={!editable}
+            oninput={(e) => (draft = sliderToSpeed(Number(e.currentTarget.value), speedSteps))}
+            onchange={commitSlider}
+          />
+          <span class="sval">{speedLabel(shown)}</span>
+        </div>
+        {#if retimed({ speed: shown })}
+          <div class="quality ok">
+            {shown < 1 ? "Slow motion" : "Fast motion"} · {(clip.out - clip.in).toFixed(2)} s of the shot plays over {clipLength({
+              ...clip,
+              speed: shown,
+            }).toFixed(2)} s, without its own sound.
+          </div>
+        {:else if smooth}
+          <div class="hintline">Shot at {live.media[clip.source]?.info?.fps?.toFixed(0)} fps: {speedLabel(smooth)} ✦ gives smooth slow motion.</div>
         {/if}
         <div class="ibtns">
           <button class="btn sm" type="button" disabled={!editable || !size || isFull} onclick={resetFrame}>Reset frame</button>
@@ -291,5 +365,48 @@
     display: flex;
     gap: 6px;
     flex-wrap: wrap;
+  }
+  .speedrow {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+  .slabel {
+    font-size: 0.78rem;
+    color: var(--muted);
+    margin-right: 4px;
+  }
+  .chip {
+    padding-inline: 6px;
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+  }
+  .chip.on {
+    outline: 2px solid var(--playhead);
+    outline-offset: -2px;
+  }
+  .sliderrow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: -2px;
+  }
+  .sliderrow input[type="range"] {
+    flex: 1;
+    min-width: 0;
+    height: 14px;
+    margin: 0;
+    accent-color: var(--playhead);
+  }
+  .sval {
+    min-width: 3.6em;
+    text-align: right;
+    font: 0.74rem var(--mono);
+    font-variant-numeric: tabular-nums;
+  }
+  .hintline {
+    font-size: 0.74rem;
+    color: var(--muted);
   }
 </style>

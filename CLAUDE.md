@@ -75,7 +75,7 @@ cd web && npm run build
 
 ## Server API (all under `/api`, token required)
 
-- `POST /commands` `{"by": "you"|"claude"|"app", "commands": [{"type": "move_clip", ...}], "label"?}`: one or more commands applied as **one version and one undo step**. All or nothing. Command types live in `cutroom/commands.py`: `add_clip, move_clip, trim_clip, set_crop, remove_clip, set_format, add_soundtrack, remove_soundtrack, place_music, move_music, trim_music, remove_music, set_mix, set_ducking`. JSON fields are camelCase (`fadeIn`, `amountDb`); `set_mix` takes `track: "clipAudio"` for clip audio.
+- `POST /commands` `{"by": "you"|"claude"|"app", "commands": [{"type": "move_clip", ...}], "label"?}`: one or more commands applied as **one version and one undo step**. All or nothing. Command types live in `cutroom/commands.py`: `add_clip, move_clip, trim_clip, set_crop, set_speed, remove_clip, set_format, add_soundtrack, remove_soundtrack, place_music, move_music, trim_music, remove_music, set_mix, set_ducking`. JSON fields are camelCase (`fadeIn`, `amountDb`); `set_mix` takes `track: "clipAudio"` for clip audio.
 - The result of `POST /commands` adds `created`: IDs the commands made (`c…`, `m…`, `i…`), in timeline order.
 - `POST /undo`, `POST /redo` `{"by", "override"?}` · `GET /timeline` · `GET /timeline/versions/{n}` · `GET /activity?since=N` · `GET /state`
 - **Media bin:** `GET /folders?path=` (import picker; no path = roots) · `POST /media/import {"paths": [files or folders], "recursive"?}` · `GET /media` · `GET /media/{id}` · `POST /media/{id}/retry`. Media IDs are `v1…` (video) and `s1…` (song); the timeline's `source` is a media ID, and `add_clip`/`place_music` check it exists, is the right kind, and that in/out fall inside the file (`out` defaults to the end).
@@ -148,6 +148,14 @@ cd web && npm run build
 - **Sound** follows `mix.ts` exactly: each song is one `volume` expression of timeline time (fades × track volume × `pow(10, amountDb·depth/20)`, past-end fade), evaluated every 480 samples; tests evaluate the expressions in Python against a line-for-line port of `fadeGain`/`duckDepth`. Muted or silent tracks and songs starting after the video are left out. A limiter (−0.2 dBFS, latency-compensated) only catches peaks the sum pushes over full scale. Ducking uses the speech analysis available when the export runs.
 - **Queue:** renders run on the job queue (one job at a time, below-normal priority) after everything else is done, so ducking sees finished analyses. The record keeps the version it exports. Cancel kills FFmpeg; Cutroom stopping mid-export queues it again for the next start. Finished or failed exports show a Windows toast (PowerShell WinRT, click opens the file; `CUTROOM_NOTIFY=off`, tests set it).
 - **Dashboard:** **Export…** in the app bar opens the panel (Full / Half size, Queue export, the list with progress, Cancel, Show in folder); a chip shows "Exporting · N%" or "Export queued".
+
+## Clip speed
+
+- `Clip.speed` (0.1–12, default 1). `in`/`out` stay source seconds; the clip lasts `(out - in) / speed` on the timeline (`Clip.duration` server side, `clipLength` in `web/src/lib/speed.ts`). Never measure a clip as `out - in` on the timeline.
+- `set_speed {clip, speed}` command and MCP tool. Trims keep the speed; a timeline drag of `d` moves the edge `d × speed` through the source, on timeline frames.
+- A clip not at 1× has **no sound** in preview and export (silence segment, left out of speech/ducking).
+- Export: `setpts=(PTS-STARTPTS)/speed` before `fps=`, so 100 fps at 0.25× (or 50 fps at 0.5×) on a 25 fps sequence uses every source frame once. The Inspector marks that speed with ✦ (`smoothSlowMo`).
+- Preview: each element plays at `speed × drift nudge`; drift is measured in timeline seconds; the preroll before a cut is `0.25 s × speed` of source.
 
 ## Frame box (M10)
 

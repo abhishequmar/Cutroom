@@ -114,6 +114,25 @@ def test_a_crop_of_another_shape_gets_bars_not_stretched() -> None:
     assert "w=2160:h=1216" in qsv and qsv.endswith("hwdownload,format=nv12,pad=2160:3840:(ow-iw)/2:(oh-ih)/2:color=black")
 
 
+def test_slow_motion_retimes_before_the_frame_rate_and_drops_the_sound(tmp_path: Path) -> None:
+    vf = export.video_filter(_source(), Crop(), (3840, 2160), Fraction(25), 1.0, "qsv", 0.25)
+    assert vf.startswith("trim=start=1.000000,setpts=(PTS-STARTPTS)/0.25,fps=25,")
+    # 2 s on the timeline at 0.25× reads 0.5 s of the source (plus the margin), with silence for sound.
+    cmd = " ".join(export.segment_command(
+        TOOLS, _source(), 1.0, Crop(), 50, Fraction(25), (3840, 2160), "qsv", tmp_path / "s.mp4", tmp_path / "s.wav", 0.25
+    ))  # fmt: skip
+    assert "-ss 1.000000 -t 1.500 " in cmd
+    assert "anullsrc" in cmd and "[0:a:0]" not in cmd and "atrim=end_sample=96000" in cmd
+
+
+def test_slowed_clips_lengthen_the_timeline_and_carry_no_speech() -> None:
+    t = timeline([("v1", 0, 1), ("v2", 0, 2), ("v3", 0, 1)])
+    t.sequence[1].speed = 0.5
+    assert [(s.first, s.frames) for s in export.frame_spans(t, Fraction(25))] == [(0, 25), (25, 100), (125, 25)]
+    speech = export.speech_on_timeline(t, lambda src: [(0.0, 1.0)], bridge=0)
+    assert speech == [(0.0, 1.0), (5.0, 6.0)]
+
+
 def test_segment_seeks_with_file_timestamps_and_writes_exact_lengths(tmp_path: Path) -> None:
     cmd = export.segment_command(
         TOOLS, _source(), 2.5, Crop(), 75, Fraction(25), (3840, 2160), "qsv", tmp_path / "s.mp4", tmp_path / "s.wav"

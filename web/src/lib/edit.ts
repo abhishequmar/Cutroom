@@ -7,6 +7,7 @@
  * it, so a clip's start on the timeline stays put and only its length changes.
  */
 
+import { clipLength, speedOf, type Timed } from "./speed";
 import type { Clip, Crop, Timeline } from "./types";
 
 export type Edge = "in" | "out";
@@ -17,11 +18,11 @@ export type Edge = "in" | "out";
  * Where a clip dragged to timeline time `t` would go, as an index into the sequence
  * without it: past the middle of a clip means after it.
  */
-export function dropIndex(clips: readonly Pick<Clip, "id" | "in" | "out">[], dragged: string, t: number): number {
+export function dropIndex(clips: readonly (Timed & Pick<Clip, "id">)[], dragged: string, t: number): number {
   let at = 0;
   let idx = 0;
   for (const c of clips) {
-    const len = c.out - c.in;
+    const len = clipLength(c);
     if (c.id !== dragged && at + len / 2 < t) idx++;
     at += len;
   }
@@ -29,7 +30,7 @@ export function dropIndex(clips: readonly Pick<Clip, "id" | "in" | "out">[], dra
 }
 
 /** Timeline time where the drop marker for `idx` sits, against the sequence as it is now. */
-export function dropPoint(clips: readonly Pick<Clip, "id" | "in" | "out">[], dragged: string, idx: number): number {
+export function dropPoint(clips: readonly (Timed & Pick<Clip, "id">)[], dragged: string, idx: number): number {
   let at = 0;
   let seen = 0;
   for (const c of clips) {
@@ -37,7 +38,7 @@ export function dropPoint(clips: readonly Pick<Clip, "id" | "in" | "out">[], dra
       if (seen === idx) return at;
       seen++;
     }
-    at += c.out - c.in;
+    at += clipLength(c);
   }
   return at;
 }
@@ -97,27 +98,29 @@ export function roundToFrame(t: number, fps: number): number {
 }
 
 /**
- * Drag one edge of `clip` by `delta` seconds. The new edge snaps to the nearest point
- * within the tolerance, otherwise to a whole frame, and always stays inside the source
- * with at least `minLength` of clip left.
+ * Drag one edge of `clip` by `delta` timeline seconds. The new edge snaps to the nearest
+ * point within the tolerance, otherwise to a whole frame, and always stays inside the
+ * source with at least `minLength` (timeline seconds) of clip left. On a clip at another
+ * speed, the edge moves `delta × speed` through the source, and frames are timeline frames.
  */
 export function trimEdge(
-  clip: Pick<Clip, "in" | "out">,
+  clip: Timed,
   edge: Edge,
   delta: number,
   limits: TrimLimits,
   points: readonly SnapPoint[] = [],
 ): TrimResult {
-  const min = Math.max(limits.minLength, 1 / Math.max(1, limits.fps));
+  const speed = speedOf(clip);
+  const min = Math.max(limits.minLength, 1 / Math.max(1, limits.fps)) * speed;
   const [lo, hi] =
     edge === "in"
       ? [0, clip.out - min]
       : [clip.in + min, limits.duration ?? Math.max(clip.out, clip.in + min)];
-  const raw = (edge === "in" ? clip.in : clip.out) + delta;
+  const raw = (edge === "in" ? clip.in : clip.out) + delta * speed;
 
   let snap: SnapPoint | null = null;
   if (limits.tolerance > 0) {
-    let best = limits.tolerance;
+    let best = limits.tolerance * speed;
     for (const p of points) {
       const d = Math.abs(p.at - raw);
       if (d <= best && p.at >= lo - 1e-6 && p.at <= hi + 1e-6) {
@@ -126,7 +129,7 @@ export function trimEdge(
       }
     }
   }
-  let value = snap ? snap.at : roundToFrame(raw, limits.fps);
+  let value = snap ? snap.at : roundToFrame(raw, limits.fps / speed);
   // Frame rounding can step just past a limit; the limits themselves need not sit on a frame.
   const limited = value < lo - 1e-9 || value > hi + 1e-9;
   value = Math.min(Math.max(value, lo), hi);
@@ -149,7 +152,7 @@ export interface SourceMarks {
  * of songs (all timeline seconds), mapped through where the clip starts on the timeline (`start`).
  */
 export function snapPoints(
-  clip: Pick<Clip, "in" | "out">,
+  clip: Timed,
   start: number,
   duration: number | null,
   marks: SourceMarks | null,
@@ -161,7 +164,7 @@ export function snapPoints(
   if (duration !== null) pts.push({ at: duration, kind: "source" });
   for (const [s] of marks?.scenes ?? []) if (s > 0) pts.push({ at: s, kind: "scene" });
   for (const [s, e] of marks?.speechRanges ?? []) pts.push({ at: s, kind: "speech" }, { at: e, kind: "speech" });
-  const toSource = (t: number) => clip.in + (t - start);
+  const toSource = (t: number) => clip.in + (t - start) * speedOf(clip);
   if (playhead !== null) pts.push({ at: toSource(playhead), kind: "playhead" });
   for (const t of music) pts.push({ at: toSource(t), kind: "music" });
   for (const t of bars) pts.push({ at: toSource(t), kind: "bar" });
@@ -222,7 +225,14 @@ export function changedIds(prev: Timeline | null, next: Timeline): string[] {
   const kept: { id: string; i: number }[] = [];
   for (const c of next.sequence) {
     const old = before.get(c.id);
-    if (!old || old.c.in !== c.in || old.c.out !== c.out || old.c.source !== c.source || !sameCrop(old.c.crop, c.crop)) {
+    if (
+      !old ||
+      old.c.in !== c.in ||
+      old.c.out !== c.out ||
+      speedOf(old.c) !== speedOf(c) ||
+      old.c.source !== c.source ||
+      !sameCrop(old.c.crop, c.crop)
+    ) {
       out.push(c.id);
     }
     if (old) kept.push({ id: c.id, i: old.i });

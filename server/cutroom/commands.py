@@ -26,6 +26,8 @@ from .media.probe import MediaKind
 from .models import (
     ID_PATTERN,
     MAX_SOUNDTRACKS,
+    MAX_SPEED,
+    MIN_SPEED,
     Aspect,
     Clip,
     Crop,
@@ -125,6 +127,14 @@ class SetCrop(Command):
     y: float
     w: float
     h: float
+
+
+class SetSpeed(Command):
+    """Play a clip faster or slower. 0.5 is half speed (slow motion); the clip lasts twice as long."""
+
+    type: Literal["set_speed"]
+    clip: Id
+    speed: float = Field(ge=MIN_SPEED, le=MAX_SPEED)
 
 
 class RemoveClip(Command):
@@ -244,6 +254,7 @@ AnyCommand = Annotated[
         MoveClip,
         TrimClip,
         SetCrop,
+        SetSpeed,
         RemoveClip,
         SetFormat,
         AddSoundtrack,
@@ -430,6 +441,21 @@ def _set_crop(t: Timeline, cmd: SetCrop, by: Who, media: Media) -> str:
     if crop == Crop():
         return f"Reset the frame of {_clip_name(clip, media)}"
     return f"Reframed {_clip_name(clip, media)} to {round(crop.w * 100)}% × {round(crop.h * 100)}% of the shot"
+
+
+def speed_text(speed: float) -> str:
+    return f"{speed:.3f}".rstrip("0").rstrip(".") + "×"
+
+
+def _set_speed(t: Timeline, cmd: SetSpeed, by: Who, media: Media) -> str:
+    clip = _clip(t, cmd.clip)
+    _guard(clip.set_by, by, cmd.override, _clip_name(clip, media))
+    clip.speed = round(cmd.speed, 4)
+    clip.set_by = by
+    if not clip.retimed:
+        return f"Set {_clip_name(clip, media)} back to normal speed ({_secs(clip.duration)})"
+    kind = "slow motion" if clip.speed < 1 else "fast motion"
+    return f"Set {_clip_name(clip, media)} to {speed_text(clip.speed)} {kind}, now {_secs(clip.duration)} long"
 
 
 def _remove_clip(t: Timeline, cmd: RemoveClip, by: Who, media: Media) -> str:
@@ -629,6 +655,7 @@ _HANDLERS: dict[type, Callable[[Timeline, object, Who, Media], str]] = {
     MoveClip: _move_clip,
     TrimClip: _trim_clip,
     SetCrop: _set_crop,
+    SetSpeed: _set_speed,
     RemoveClip: _remove_clip,
     SetFormat: _set_format,
     AddSoundtrack: _add_soundtrack,

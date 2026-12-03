@@ -12,6 +12,7 @@
  *   Nothing ducks while the clip audio is muted or at 0, since no one is heard.
  */
 
+import { clipLength, retimed } from "./speed";
 import type { MusicItem, Soundtrack, Timeline, TrackMix } from "./types";
 
 export const PAST_END_FADE = 2;
@@ -62,9 +63,11 @@ export function speechOnTimeline(t: Timeline | null, speechOf: SpeechOf, bridge 
   const raw: Range[] = [];
   let at = 0;
   for (const c of t.sequence) {
-    const len = c.out - c.in;
+    const len = clipLength(c);
     const ranges = speechOf(c.source);
-    if (ranges) {
+    if (retimed(c)) {
+      // A clip at another speed plays without its sound, so no one is heard.
+    } else if (ranges) {
       for (const [a, b] of ranges) {
         const s = Math.max(a, c.in);
         const e = Math.min(b, c.out);

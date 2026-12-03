@@ -9,6 +9,7 @@
 
 import { roundToFrame } from "./edit";
 import { itemEnd } from "./mix";
+import { clipLength } from "./speed";
 import type { MusicItem, Soundtrack, Timeline } from "./types";
 
 export const MAX_SOUNDTRACKS = 4;
@@ -96,7 +97,7 @@ export function musicSnapPoints(t: Timeline, ignore: string, playhead: number | 
   let at = 0;
   pts.push({ at: 0, kind: "cut" });
   for (const c of t.sequence) {
-    at += c.out - c.in;
+    at += clipLength(c);
     pts.push({ at, kind: "cut" });
   }
   if (playhead !== null) pts.push({ at: playhead, kind: "playhead" });

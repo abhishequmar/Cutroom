@@ -24,6 +24,8 @@ export interface Clip {
   in: number;
   out: number;
   crop: Crop;
+  /** Playback speed; 0.5 is half-speed slow motion. The server always sends it. */
+  speed?: number;
   speech: boolean;
   setBy: Who | null;
 }

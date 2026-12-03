@@ -1,5 +1,6 @@
 /** Formatting helpers for times, sizes and resolutions. Pure, so they're easy to reason about. */
 
+import { clipLength } from "./speed";
 import type { MediaItem, Timeline } from "./types";
 
 /** 83.4 → "1:23", 4.25 → "0:04". */
@@ -69,7 +70,7 @@ export function clockTime(iso: string): string {
 }
 
 export function duration(t: Timeline): number {
-  return t.sequence.reduce((sum, c) => sum + (c.out - c.in), 0);
+  return t.sequence.reduce((sum, c) => sum + clipLength(c), 0);
 }
 
 export function musicEnd(t: Timeline): number {

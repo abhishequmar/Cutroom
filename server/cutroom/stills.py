@@ -28,11 +28,11 @@ TIMEOUT = 180
 
 
 def source_time(clip: Clip, at: float | None) -> float:
-    """Seconds in the source for ``at`` seconds into the clip (default: its middle)."""
+    """Seconds in the source for ``at`` timeline seconds into the clip (default: its middle)."""
     if at is None:
-        return clip.in_ + clip.duration / 2
+        return clip.in_ + clip.source_length / 2
     # Stay a frame short of the out point so there is always a frame to pull.
-    return min(clip.in_ + max(0.0, at), max(clip.in_, clip.out - 0.04))
+    return min(clip.source_at(max(0.0, at)), max(clip.in_, clip.out - 0.04))
 
 
 def crop_pixels(size: tuple[int, int], crop: Crop) -> tuple[int, int]:
